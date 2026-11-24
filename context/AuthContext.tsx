@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { api, apiError } from "@/lib/api";
 import { auth } from "@/lib/firebase";
+import { deleteUserData } from "@/lib/account";
 
 export interface User {
   uid: string;
@@ -27,6 +28,7 @@ interface AuthContextType {
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   updateAccount: (changes: AccountChanges) => Promise<void>;
+  deleteAccount: (password: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -86,6 +88,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const deleteAccount = async (password: string) => {
+    if (!user) throw new Error("Not signed in.");
+    try {
+      await deleteUserData(user.email, password); // also verifies the password
+    } catch (err) {
+      const code = (err as { code?: string }).code ?? "";
+      if (code.startsWith("auth/") && /password|credential/.test(code)) throw new Error("Password is incorrect.");
+      throw new Error(err instanceof Error ? err.message : "Could not delete your data.");
+    }
+    try {
+      await api.delete("/auth/account", { data: { password } });
+    } catch (err) {
+      throw new Error(apiError(err, "Could not delete your account."));
+    }
+    await signOut(auth).catch(() => {});
+    setUser(null);
+    router.push("/");
+    router.refresh();
+  };
+
   const logout = async () => {
     try {
       await api.post("/auth/logout");
@@ -108,6 +130,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         logout,
         refreshUser,
         updateAccount,
+        deleteAccount,
       }}
     >
       {children}

@@ -2,10 +2,11 @@
 
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { FiUser, FiMail, FiLock, FiCheckCircle, FiAlertCircle } from "react-icons/fi";
+import { FiUser, FiMail, FiLock, FiCheckCircle, FiAlertCircle, FiTrash2 } from "react-icons/fi";
 import { useAuth } from "@/context/AuthContext";
 import type { AccountChanges } from "@/context/AuthContext";
 import { Reveal } from "../../components/motion";
+import { useConfirm } from "@/components/ConfirmModal";
 
 type Notice = { type: "success" | "error"; text: string } | null;
 
@@ -90,12 +91,16 @@ function SettingsCard({
 }
 
 export default function SettingsPage() {
-  const { user, loading, updateAccount } = useAuth();
+  const { user, loading, updateAccount, deleteAccount } = useAuth();
+  const [ask, confirmModal] = useConfirm();
 
   const [name, setName] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [passCurrent, setPassCurrent] = useState("");
+  const [delPassword, setDelPassword] = useState("");
+  const [delBusy, setDelBusy] = useState(false);
+  const [delError, setDelError] = useState("");
 
   if (loading) {
     return (
@@ -113,8 +118,27 @@ export default function SettingsPage() {
     return done;
   };
 
+  const removeAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDelError("");
+    const ok = await ask({
+      title: "Delete your account?",
+      message: "This permanently deletes your account, uploaded files, chats, flashcards, quizzes and study guides. This can't be undone.",
+      confirmLabel: "Delete account",
+    });
+    if (!ok) return;
+    setDelBusy(true);
+    try {
+      await deleteAccount(delPassword);
+    } catch (err) {
+      setDelError(err instanceof Error ? err.message : "Something went wrong.");
+      setDelBusy(false);
+    }
+  };
+
   return (
     <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
+      {confirmModal}
       <div className="mx-auto max-w-3xl space-y-6">
         <Reveal variant="down">
           <h1 className="font-serif text-3xl font-black tracking-tight md:text-4xl">Settings</h1>
@@ -186,6 +210,35 @@ export default function SettingsPage() {
               </Field>
             </div>
           </SettingsCard>
+        </Reveal>
+
+        <Reveal variant="up" delay={250}>
+          <form onSubmit={removeAccount} className="rounded-3xl border-2 border-ink bg-white p-6 shadow-[6px_6px_0_var(--color-ink)]">
+            <div className="flex items-center gap-3">
+              <span className="grid size-11 place-items-center rounded-xl border-2 border-ink bg-coral"><FiTrash2 className="size-5" /></span>
+              <div>
+                <h2 className="font-serif text-xl font-black leading-tight">Delete account</h2>
+                <p className="text-sm text-ink/65">Permanently remove your account and all of your data.</p>
+              </div>
+            </div>
+            <div className="mt-5">
+              <Field label="Confirm with your password">
+                <input className={inputCls} type="password" value={delPassword} onChange={(e) => setDelPassword(e.target.value)} autoComplete="new-password" data-lpignore="true" data-1p-ignore="true" required />
+              </Field>
+            </div>
+            {delError && (
+              <p role="alert" className="mt-4 flex items-center gap-2 rounded-xl border-2 border-ink bg-coral/70 px-3.5 py-2.5 text-sm font-semibold">
+                <FiAlertCircle className="shrink-0" /> {delError}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={delBusy || !delPassword}
+              className="mt-5 cursor-pointer rounded-xl border-2 border-ink bg-coral px-5 py-2.5 font-bold shadow-[4px_4px_0_var(--color-ink)] transition hover:-translate-y-0.5 hover:shadow-[4px_7px_0_var(--color-ink)] disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0"
+            >
+              {delBusy ? "Deleting…" : "Delete my account"}
+            </button>
+          </form>
         </Reveal>
       </div>
     </main>

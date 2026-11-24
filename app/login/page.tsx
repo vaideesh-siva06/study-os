@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { FcGoogle } from "react-icons/fc";
 import { useAuth } from "@/context/AuthContext";
 
 export default function LoginPage() {
@@ -84,26 +83,6 @@ export default function LoginPage() {
                 <p className="mt-1 text-sm text-ink/75">
                   Access your study plans, flashcards, and tutor notes.
                 </p>
-              </div>
-
-              {/* Google Button */}
-              <button
-                type="button"
-                onClick={() => {
-                  setStatus("submitting");
-                  setTimeout(() => setStatus("success"), 900);
-                }}
-                className="flex w-full items-center justify-center gap-3 rounded-xl border-2 border-ink bg-white text-ink py-3 font-medium shadow-[3px_3px_0_var(--color-ink)] transition hover:-translate-y-0.5 hover:shadow-[3px_5px_0_var(--color-ink)] cursor-pointer"
-              >
-                <FcGoogle className="size-5" />
-                <span className="text-sm font-bold text-ink">Continue with Google</span>
-              </button>
-
-              <div className="relative my-5 text-center text-xs font-mono uppercase tracking-wider text-ink/50">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-ink/20" />
-                </div>
-                <span className="relative bg-white px-3 text-ink/60">or log in with email</span>
               </div>
 
               {/* Form */}

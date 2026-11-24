@@ -76,20 +76,25 @@ export async function removeIndex(id: string) {
   await table?.delete(`materialId = ${sql(id)}`);
 }
 
+export async function removeUserIndex(ownerId: string) {
+  const table = await openTable();
+  await table?.delete(`ownerId = ${sql(ownerId)}`);
+}
+
 export type Retrieved = { source: string; text: string; score: number };
 
 /** Find the chunks from this user's materials most relevant to the question. */
-export async function retrieve(ownerId: string, question: string, k = TOP_K): Promise<Retrieved[]> {
+export async function retrieve(ownerId: string, question: string, k = TOP_K, materialIds?: string[], minScore = MIN_SCORE): Promise<Retrieved[]> {
   const table = await openTable();
   if (!table) return [];
   const q = await embeddings().embedQuery(question);
   const rows = await table
     .vectorSearch(q)
     .distanceType("cosine")
-    .where(`ownerId = ${sql(ownerId)}`)
+    .where(`ownerId = ${sql(ownerId)}` + (materialIds ? ` AND materialId IN (${materialIds.map(sql).join(", ") || "''"})` : ""))
     .limit(k)
     .toArray();
   return rows
     .map((r) => ({ source: r.source as string, text: r.text as string, score: 1 - (r._distance as number) }))
-    .filter((r) => r.score >= MIN_SCORE);
+    .filter((r) => r.score >= minScore);
 }

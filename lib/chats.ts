@@ -2,7 +2,7 @@ import { collection, deleteDoc, doc, getDoc, getDocs, orderBy, query, serverTime
 import { auth, db } from "@/lib/firebase";
 
 /** Tutor chats live in Firestore at users/{uid}/chats/{chatId} (see firestore.rules). */
-export type ChatMessage = { role: "user" | "ai"; text: string };
+export type ChatMessage = { role: "user" | "ai"; text: string; images?: string[] };
 export type ChatSummary = { id: string; title: string; updatedAt: Date | null };
 
 /** Waits for the SDK to restore its session; throws if the browser SDK isn't signed in. */
@@ -31,7 +31,18 @@ export async function loadChat(id: string): Promise<ChatMessage[]> {
 
 /** Create or overwrite a chat with its full message list. */
 export async function saveChat(id: string, messages: ChatMessage[]) {
-  const first = messages.find((m) => m.role === "user")?.text.trim().replace(/\s+/g, " ") ?? "New chat";
+  // A Firestore document is capped at 1 MB: if images push the chat over, drop the oldest images first.
+  const kept = messages.map((m) => ({ ...m }));
+  let size = JSON.stringify(kept).length;
+  for (const m of kept) {
+    if (size < 900_000) break;
+    if (m.images?.length) {
+      size -= m.images.reduce((n, u) => n + u.length, 0);
+      m.images = undefined;
+    }
+  }
+  messages = kept.map(({ images, ...m }) => (images?.length ? { ...m, images } : m));
+  const first = messages.find((m) => m.role === "user")?.text.trim().replace(/\s+/g, " ") || (messages.some((m) => m.images?.length) ? "Image question" : "New chat");
   await setDoc(doc(chatsRef(await uid()), id), {
     title: first.length > 48 ? `${first.slice(0, 48)}…` : first,
     messages,

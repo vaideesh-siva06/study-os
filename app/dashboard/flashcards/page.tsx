@@ -5,6 +5,7 @@ import { useConfirm } from "@/components/ConfirmModal";
 import { FiArrowLeft, FiArrowRight, FiFolder, FiFolderPlus, FiLayers, FiRepeat, FiSend, FiTrash2, FiX } from "react-icons/fi";
 import { api, apiError } from "@/lib/api";
 import { createFolder, deleteFolder, deleteSet, listFolders, listSets, moveSet, saveSet, type FlashSet, type Folder } from "@/lib/flashcards";
+import FilePicker from "@/components/FilePicker";
 import PageHeader from "@/components/PageHeader";
 import { Reveal } from "../../components/motion";
 
@@ -21,6 +22,7 @@ export default function FlashcardsPage() {
   const [i, setI] = useState(0);
   const [shown, setShown] = useState(false);
   const [prompt, setPrompt] = useState("");
+  const [picked, setPicked] = useState<string[]>([]); // empty = use all files
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
 
@@ -102,7 +104,7 @@ export default function FlashcardsPage() {
     setError("");
     try {
       // The flashcard agent (Ollama + your uploaded materials) writes the set.
-      const { data } = await api.post("/flashcards", { prompt: request }, { timeout: 120000 });
+      const { data } = await api.post("/flashcards", { prompt: request, materialIds: picked }, { timeout: 120000 });
       const saved = await saveSet(data.set, activeFolder?.id); // persist to Firestore, into the open folder
       setSets((s) => [saved, ...s]);
       setPrompt("");
@@ -114,6 +116,7 @@ export default function FlashcardsPage() {
   };
 
   const askAgent = (
+    <div className="space-y-3">
     <form onSubmit={generate} className="flex gap-2 rounded-2xl border-2 border-ink bg-white p-2 shadow-[4px_4px_0_var(--color-ink)]">
       <input
         value={prompt}
@@ -126,6 +129,8 @@ export default function FlashcardsPage() {
         {generating ? "Generating…" : <>Generate <FiSend aria-hidden /></>}
       </button>
     </form>
+    <FilePicker value={picked} onChange={setPicked} />
+    </div>
   );
 
   // Set view: study the selected set.
@@ -171,6 +176,7 @@ export default function FlashcardsPage() {
   // List view: all sets + ask the agent for a new one.
   return (
     <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
+      {confirmModal}
       <div className="mx-auto max-w-3xl space-y-6">
         <PageHeader title="Flashcards" subtitle="Pick a set to study, or ask the agent to make a new one." />
 

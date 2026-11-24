@@ -8,6 +8,7 @@ import {
   addAnnotation, deleteAnnotation, deleteGuide, listAnnotations, listGuides, parseGuide, saveGuide, updateAnnotationNote,
   type Annotation, type SavedGuide,
 } from "@/lib/guides";
+import FilePicker from "@/components/FilePicker";
 import PageHeader from "@/components/PageHeader";
 import { Reveal } from "../../components/motion";
 
@@ -21,6 +22,7 @@ export default function GuidesPage() {
   const [prompt, setPrompt] = useState("");
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
+  const [picked, setPicked] = useState<string[]>([]); // empty = use all files
   const [created, setCreated] = useState<{ id: string; title: string } | null>(null);
 
   useEffect(() => {
@@ -52,7 +54,7 @@ export default function GuidesPage() {
     setCreated(null);
     try {
       // The study guide agent (Ollama + your uploaded materials) writes the guide.
-      const { data } = await api.post("/guides", { prompt: request }, { timeout: 900000 });
+      const { data } = await api.post("/guides", { prompt: request, materialIds: picked }, { timeout: 900000 });
       const saved = await saveGuide(data.guide); // persist to Firestore
       setGuides((g) => [saved, ...g]);
       setPrompt("");
@@ -87,6 +89,7 @@ export default function GuidesPage() {
         <PageHeader title="Study Guides" subtitle="Open a guide, or ask the agent to write one from your materials." />
 
         <Reveal variant="up" delay={100}>
+          <div className="space-y-3">
           <form onSubmit={generate} className="flex gap-2 rounded-2xl border-2 border-ink bg-white p-2 shadow-[4px_4px_0_var(--color-ink)]">
             <input
               value={prompt}
@@ -99,6 +102,9 @@ export default function GuidesPage() {
               {generating ? "Writing…" : <>Create <FiSend aria-hidden /></>}
             </button>
           </form>
+
+          <FilePicker value={picked} onChange={setPicked} />
+          </div>
         </Reveal>
 
         {error && <p role="alert" className="rounded-xl border-2 border-ink bg-coral/30 px-4 py-2 text-sm font-medium">{error}</p>}

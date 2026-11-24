@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getUid } from "@/lib/materials";
-import { buildContext, FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, formatGuide, formatQuiz, formatSet, orchestrate, runFlashcardAgent, runGuideAgent, runQuizAgent, sourcesFromContext, streamGeneralAgent, type Msg } from "@/lib/agents";
+import { buildContext, FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, formatGuide, formatQuiz, formatSet, orchestrate, runFlashcardAgent, runGuideAgent, runQuizAgent, sourcesFromContext, streamGeneralAgent, streamVisionAgent, type Msg } from "@/lib/agents";
 
 /**
  * Responds with newline-delimited JSON events so the browser can show progress:
@@ -17,6 +17,24 @@ export async function POST(req: NextRequest) {
   if (!Array.isArray(messages) || !messages.length) {
     return NextResponse.json({ error: "No messages provided" }, { status: 400 });
   }
+
+  // Images: only real image data URLs of a sane size; keep the 3 most recent image messages so follow-ups still see them.
+  const IMG = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+  let budget = 12 * 1024 * 1024;
+  let imageMsgs = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!m.images?.length) continue;
+    const ok = m.role === "user" ? m.images.slice(0, 4).filter((u) => typeof u === "string" && IMG.test(u) && u.length < 5 * 1024 * 1024) : [];
+    if (++imageMsgs > 3 || ok.reduce((n, u) => n + u.length, 0) > budget) {
+      m.images = undefined;
+      if (m.role === "user") m.text = `${m.text}\n[an earlier image is no longer attached]`.trim();
+    } else {
+      budget -= ok.reduce((n, u) => n + u.length, 0);
+      m.images = ok.length ? ok : undefined;
+    }
+  }
+  const hasImages = messages.some((m) => m.images?.length);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -37,6 +55,17 @@ export async function POST(req: NextRequest) {
       };
 
       try {
+        if (hasImages) {
+          // A conversation about an image: the vision model answers directly (no routing, no material search).
+          status("Looking at your image");
+          const answer = await streamVisionAgent(messages, req.signal);
+          for await (const chunk of answer) {
+            const t = typeof chunk.content === "string" ? chunk.content : "";
+            if (t) send({ type: "delta", text: t });
+          }
+          controller.close();
+          return;
+        }
         const question = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
         status("Understanding your request");
         const { agent: route, searchMaterials } = await orchestrate(messages);
@@ -87,7 +116,7 @@ export async function POST(req: NextRequest) {
       } catch (e) {
         console.error("Tutor error:", e);
         try {
-          send({ type: "error", error: "The tutor model is unavailable. Is Ollama running?" });
+          send({ type: "error", error: "The tutor model is unavailable. Is Ollama running (and is the vision model pulled, if you sent an image)?" });
           controller.close();
         } catch {}
       }

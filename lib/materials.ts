@@ -90,3 +90,12 @@ export async function deleteMaterial(ownerId: string, id: string) {
   await writeIndex(all.filter((x) => x.id !== id));
   return true;
 }
+
+/** Remove every uploaded file (and index entry) owned by a user. Returns the removed material ids. */
+export async function deleteAllMaterials(ownerId: string) {
+  const all = await readIndex();
+  const mine = all.filter((x) => x.ownerId === ownerId);
+  await Promise.all(mine.map((m) => fs.rm(path.join(DIR, m.storedAs), { force: true })));
+  if (mine.length) await writeIndex(all.filter((x) => x.ownerId !== ownerId));
+  return mine.map((m) => m.id);
+}

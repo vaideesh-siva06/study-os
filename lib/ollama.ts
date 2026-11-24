@@ -7,10 +7,11 @@ import { ChatOllama } from "@langchain/ollama";
  *   OLLAMA_FLASHCARD_MODEL  flashcard agent (defaults to OLLAMA_MODEL)
  *   OLLAMA_QUIZ_MODEL       quiz agent (defaults to OLLAMA_MODEL)
  *   OLLAMA_GUIDE_MODEL      study guide agent (defaults to OLLAMA_MODEL)
+ *   OLLAMA_VISION_MODEL     answers questions about uploaded images (default qwen3-vl:8b)
  *   OLLAMA_BASE_URL
  * Using different models per role makes Ollama swap models in memory, so the default is one for all.
  */
-export type AgentRole = "general" | "router" | "flashcards" | "quiz" | "guide";
+export type AgentRole = "general" | "router" | "flashcards" | "quiz" | "guide" | "vision";
 
 export function createModel(role: AgentRole, temperature = 0.4, opts: { maxTokens?: number; numCtx?: number } = {}) {
   const base = process.env.OLLAMA_MODEL || "llama3.1:8b";
@@ -19,6 +20,7 @@ export function createModel(role: AgentRole, temperature = 0.4, opts: { maxToken
     : role === "flashcards" ? process.env.OLLAMA_FLASHCARD_MODEL || base
     : role === "quiz" ? process.env.OLLAMA_QUIZ_MODEL || base
     : role === "guide" ? process.env.OLLAMA_GUIDE_MODEL || base
+    : role === "vision" ? process.env.OLLAMA_VISION_MODEL || "qwen3-vl:8b"
     : base;
   // numCtx: Ollama's default context window is small; the agents pass several document excerpts plus
 // instructions, and anything over the window is silently cut off (which drops the instructions first).

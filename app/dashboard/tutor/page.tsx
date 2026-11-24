@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useConfirm } from "@/components/ConfirmModal";
-import { FiHeadphones, FiMessageSquare, FiMic, FiPlus, FiSend, FiTrash2 } from "react-icons/fi";
+import { FiHeadphones, FiImage, FiMessageSquare, FiMic, FiPlus, FiSend, FiTrash2, FiX } from "react-icons/fi";
 import { saveSet } from "@/lib/flashcards";
 import { saveQuiz } from "@/lib/quizzes";
 import { saveGuide } from "@/lib/guides";
@@ -13,7 +13,24 @@ import Markdown from "@/components/Markdown";
 import { Reveal } from "../../components/motion";
 import { useAuth } from "@/context/AuthContext";
 
-type Msg = { role: "user" | "ai"; text: string };
+type Msg = { role: "user" | "ai"; text: string; images?: string[] }; // images: downscaled JPEG data URLs
+
+const MAX_IMAGES = 4;
+
+/** Downscale an image file to at most 1024px and re-encode as JPEG so it stays small enough to send and save. */
+async function toDataUrl(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#fff"; // JPEG has no transparency
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", 0.8);
+}
 
 const genericStarters = ["Summarize my study materials", "Quiz me on what I've uploaded", "Help me plan my study week"];
 
@@ -34,6 +51,8 @@ export default function TutorPage() {
   const [chatId, setChatId] = useState(() => crypto.randomUUID());
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState("");
+  const [pending, setPending] = useState<string[]>([]); // images attached to the next message
+  const fileInput = useRef<HTMLInputElement>(null);
   const [typing, setTyping] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
@@ -316,13 +335,26 @@ export default function TutorPage() {
     end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [msgs, typing]);
 
+  const addImages = async (files: File[]) => {
+    const imgs = files.filter((f) => f.type.startsWith("image/"));
+    if (!imgs.length) return;
+    try {
+      const urls = await Promise.all(imgs.slice(0, MAX_IMAGES).map(toDataUrl));
+      setPending((p) => [...p, ...urls].slice(0, MAX_IMAGES));
+    } catch {
+      setNotice("Couldn't read that image. Try a PNG, JPEG or WebP file.");
+    }
+  };
+
   const send = async (t: string, voice = false): Promise<string | undefined> => {
     const v = t.trim();
-    if (!v || typing) return;
+    const images = voice ? [] : pending;
+    if ((!v && !images.length) || typing) return;
     rec.current?.stop();
-    const history: Msg[] = [...msgs, { role: "user", text: v }];
+    const history: Msg[] = [...msgs, { role: "user", text: v, ...(images.length ? { images } : {}) }];
     setMsgs(history);
     setText("");
+    setPending([]);
     setTyping(true);
     setSteps([]);
     setNotice("");
@@ -413,11 +445,25 @@ export default function TutorPage() {
   const composer = (big: boolean) => {
     const btn = `grid shrink-0 cursor-pointer place-items-center rounded-full border-2 border-ink transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${big ? "size-11 text-lg" : "size-9 text-base"}`;
     return (
-      // One rounded box holds the text field and the mic / voice / send buttons.
+      <div className={`w-full ${big ? "max-w-xl" : ""}`}>
+      {pending.length > 0 && (
+        <ul className="mb-2 flex flex-wrap gap-2" aria-label="Attached images">
+          {pending.map((src, n) => (
+            <li key={n} className="relative">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={src} alt={`Attached image ${n + 1}`} className="h-20 w-20 rounded-xl border-2 border-ink object-cover" />
+              <button type="button" onClick={() => setPending((p) => p.filter((_, j) => j !== n))} aria-label={`Remove image ${n + 1}`} className="absolute -right-2 -top-2 grid size-6 cursor-pointer place-items-center rounded-full border-2 border-ink bg-coral text-xs"><FiX /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {/* One rounded box holds the text field and the image / mic / voice / send buttons. */}
       <form
         onSubmit={(e) => { e.preventDefault(); send(text); }}
-        className={`flex w-full items-end gap-2 border-2 border-ink bg-white focus-within:shadow-[3px_3px_0_var(--color-indigo)] ${big ? "max-w-xl rounded-2xl py-2 pl-5 pr-2 shadow-[4px_4px_0_var(--color-ink)]" : "rounded-xl py-1.5 pl-4 pr-1.5"}`}
+        className={`flex w-full items-end gap-2 border-2 border-ink bg-white focus-within:shadow-[3px_3px_0_var(--color-indigo)] ${big ? "rounded-2xl py-2 pl-3 pr-2 shadow-[4px_4px_0_var(--color-ink)]" : "rounded-xl py-1.5 pl-2 pr-1.5"}`}
       >
+        <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+        <button type="button" onClick={() => fileInput.current?.click()} disabled={typing || pending.length >= MAX_IMAGES} aria-label="Attach an image" title="Attach an image" className={`${btn} bg-white`}><FiImage /></button>
         {listening ? (
           <div role="status" aria-label="Listening" className={`flex min-w-0 flex-1 items-center justify-center gap-1 ${big ? "h-11" : "h-9"}`}>
             <style>{"@keyframes mic-bar{0%,100%{transform:scaleY(.25)}50%{transform:scaleY(1)}}"}</style>
@@ -436,11 +482,15 @@ export default function TutorPage() {
               e.target.style.height = "auto"; // auto-grow with content
               e.target.style.height = `${e.target.scrollHeight}px`;
             }}
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files);
+              if (files.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); void addImages(files); }
+            }}
             onKeyDown={(e) => {
               // Enter sends, Shift+Enter inserts a newline (ignore IME composition).
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                if (text.trim() && !typing) send(text);
+                if ((text.trim() || pending.length) && !typing) send(text);
               }
             }}
             placeholder={big ? "Ask anything about your study materials…" : "Type a message…"}
@@ -454,21 +504,22 @@ export default function TutorPage() {
         {speechOk && ttsOk && (
           <button type="button" onClick={startVoice} disabled={typing || listening} aria-label="Talk with the tutor" title="Talk with the tutor" className={`${btn} bg-mint`}><FiHeadphones /></button>
         )}
-        <button type="submit" disabled={!text.trim() || typing || listening} aria-label="Send" className={`${btn} bg-indigo text-white`}><FiSend /></button>
+        <button type="submit" disabled={(!text.trim() && !pending.length) || typing || listening} aria-label="Send" className={`${btn} bg-indigo text-white`}><FiSend /></button>
       </form>
+      </div>
     );
   };
 
   return (
     <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
       {confirmModal}
-      <div className="mx-auto max-w-5xl space-y-6">
+      <div className="mx-auto max-w-[110rem] space-y-6">
         <PageHeader title="AI Tutor" subtitle="Ask anything about your study materials." />
 
         {notice && <p role="alert" className="rounded-xl border-2 border-ink bg-coral/30 px-4 py-2 text-sm font-medium">{notice}</p>}
 
-        <div className="grid gap-6 md:grid-cols-[16rem_1fr]">
-          <aside className="flex max-h-60 flex-col rounded-3xl border-2 border-ink bg-white p-3 shadow-[4px_4px_0_var(--color-ink)] md:h-[60vh] md:max-h-none md:min-h-[420px]">
+        <div className="grid gap-6 md:grid-cols-[18rem_1fr]">
+          <aside className="flex max-h-60 flex-col rounded-3xl border-2 border-ink bg-white p-3 shadow-[4px_4px_0_var(--color-ink)] md:h-[calc(100vh-14rem)] md:max-h-none md:min-h-[420px]">
             <button type="button" onClick={newChat} disabled={typing} className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-ink bg-indigo py-2 text-sm font-bold text-white transition hover:-translate-y-0.5 disabled:opacity-50">
               <FiPlus aria-hidden /> New chat
             </button>
@@ -488,7 +539,7 @@ export default function TutorPage() {
           </aside>
 
           <Reveal variant="up" delay={100}>
-            <div className="relative flex h-[60vh] min-h-[420px] flex-col overflow-hidden rounded-3xl border-2 border-ink bg-white shadow-[8px_8px_0_var(--color-ink)]">
+            <div className="relative flex h-[calc(100vh-17rem)] min-h-[420px] flex-col md:h-[calc(100vh-14rem)] overflow-hidden rounded-3xl border-2 border-ink bg-white shadow-[8px_8px_0_var(--color-ink)]">
       {voiceOpen && (
         <div role="dialog" aria-modal="true" aria-label="Voice conversation" className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-5 bg-ink/95 p-4 text-white">
           <style>{"@keyframes voice-listen{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}@keyframes voice-speak{0%,100%{transform:scale(1)}25%{transform:scale(1.2)}50%{transform:scale(.95)}75%{transform:scale(1.15)}}@keyframes voice-think{to{transform:rotate(360deg)}}"}</style>
@@ -524,9 +575,19 @@ export default function TutorPage() {
                     {msgs.map((m, i) => (
                       <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
                         {m.role === "user" ? (
-                        <p className="max-w-[85%] whitespace-pre-line rounded-2xl rounded-br-sm border-2 border-ink bg-lemon px-4 py-2.5 text-sm leading-relaxed">{m.text}</p>
+                        <div className="max-w-[85%] xl:max-w-3xl rounded-2xl rounded-br-sm border-2 border-ink bg-lemon px-4 py-2.5 text-sm leading-relaxed">
+                          {m.images && (
+                            <div className={`flex flex-wrap gap-2 ${m.text ? "mb-2" : ""}`}>
+                              {m.images.map((src, n) => (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img key={n} src={src} alt={`Uploaded image ${n + 1}`} className="max-h-64 max-w-full rounded-xl border-2 border-ink bg-white object-contain" />
+                              ))}
+                            </div>
+                          )}
+                          {m.text && <p className="whitespace-pre-line">{m.text}</p>}
+                        </div>
                       ) : (
-                        <div className="max-w-[85%] rounded-2xl rounded-bl-sm border-2 border-ink bg-paper px-4 py-2.5 text-sm"><Markdown>{m.text}</Markdown></div>
+                        <div className="max-w-[85%] xl:max-w-3xl rounded-2xl rounded-bl-sm border-2 border-ink bg-paper px-4 py-2.5 text-sm"><Markdown>{m.text}</Markdown></div>
                       )}
                       </div>
                     ))}

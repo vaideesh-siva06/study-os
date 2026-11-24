@@ -78,3 +78,8 @@ export async function updateAccount(
     returnSecureToken: true, // password changes revoke old refresh tokens, so we need the new one
   });
 }
+
+/** Permanently delete the Firebase Auth account that owns this ID token. */
+export async function deleteAccount(idToken: string) {
+  return call<Record<string, never>>("accounts:delete", { idToken });
+}

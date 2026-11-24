@@ -3,7 +3,7 @@ import { z } from "zod";
 import { createModel } from "@/lib/ollama";
 import { retrieve } from "@/lib/rag";
 
-export type Msg = { role: "user" | "ai"; text: string };
+export type Msg = { role: "user" | "ai"; text: string; images?: string[] }; // images: data URLs
 export type Flashcard = { q: string; a: string; source?: string };
 export type FlashcardSet = { title: string; cards: Flashcard[] };
 export type QuizQuestion = { question: string; options: string[]; answerIndex: number; explanation: string; source?: string };
@@ -12,12 +12,20 @@ export type StudyGuide = { title: string; content: string; sources: string[] };
 export type Route = "general" | "flashcards" | "quiz" | "guide";
 
 const toMessages = (msgs: Msg[]): BaseMessage[] =>
-  msgs.map((m) => (m.role === "user" ? new HumanMessage(m.text) : new AIMessage(m.text)));
+  msgs.map((m) =>
+    m.role !== "user"
+      ? new AIMessage(m.text)
+      : new HumanMessage(
+          m.images?.length
+            ? { content: [{ type: "text", text: m.text || "Describe this image." }, ...m.images.map((url) => ({ type: "image_url" as const, image_url: url }))] }
+            : m.text,
+        ),
+  );
 
 /** RAG: excerpts from the user's uploaded materials relevant to the question, as prompt text. */
-export async function buildContext(uid: string, question: string, k?: number): Promise<string> {
+export async function buildContext(uid: string, question: string, k?: number, materialIds?: string[], minScore?: number): Promise<string> {
   try {
-    const hits = await retrieve(uid, question, k);
+    const hits = await retrieve(uid, question, k, materialIds, minScore);
     if (!hits.length) return "";
     return (
       "\n\nExcerpts from the student's uploaded study materials (only use them if they actually help answer the question; " +
@@ -72,6 +80,16 @@ const VOICE_PROMPT =
 
 export async function streamGeneralAgent(messages: Msg[], context: string, signal?: AbortSignal, voice = false) {
   return createModel("general").stream([new SystemMessage(GENERAL_PROMPT + (voice ? VOICE_PROMPT : "") + context), ...toMessages(messages.slice(-20))], { signal });
+}
+
+// ── Vision agent: questions about images the student uploaded in the chat ──
+const VISION_PROMPT =
+  "You are StudyOS, a friendly AI tutor helping a college student study. The student shares images (notes, slides, diagrams, problems, textbook pages) and asks about them. " +
+  "Read the image carefully, transcribe relevant text or equations when useful, and answer clearly. Later messages may refer back to an earlier image: keep using it. " +
+  "If something in the image is unreadable, say so instead of guessing. Format replies in Markdown.";
+
+export async function streamVisionAgent(messages: Msg[], signal?: AbortSignal) {
+  return createModel("vision", 0.3, { numCtx: 8192 }).stream([new SystemMessage(VISION_PROMPT), ...toMessages(messages.slice(-12))], { signal });
 }
 
 // ── Flashcard agent ──────────────────────────────────────────────────────────

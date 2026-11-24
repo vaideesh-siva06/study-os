@@ -5,6 +5,7 @@ import { useConfirm } from "@/components/ConfirmModal";
 import { FiArrowLeft, FiArrowRight, FiCheckSquare, FiRepeat, FiSend, FiTrash2 } from "react-icons/fi";
 import { api, apiError } from "@/lib/api";
 import { deleteQuiz, listQuizzes, saveAttempt, saveQuiz, type SavedQuiz } from "@/lib/quizzes";
+import FilePicker from "@/components/FilePicker";
 import PageHeader from "@/components/PageHeader";
 import { Reveal } from "../../components/motion";
 
@@ -21,6 +22,7 @@ export default function QuizzesPage() {
   const [score, setScore] = useState(0);
   const [done, setDone] = useState(false);
   const [prompt, setPrompt] = useState("");
+  const [fileIds, setFileIds] = useState<string[]>([]); // empty = use all files
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
 
@@ -77,7 +79,7 @@ export default function QuizzesPage() {
     setError("");
     try {
       // The quiz agent (Ollama + your uploaded materials) writes the quiz.
-      const { data } = await api.post("/quizzes", { prompt: request }, { timeout: 120000 });
+      const { data } = await api.post("/quizzes", { prompt: request, materialIds: fileIds }, { timeout: 120000 });
       const saved = await saveQuiz(data.quiz); // persist to Firestore
       setQuizzes((q) => [saved, ...q]);
       setPrompt("");
@@ -162,10 +164,12 @@ export default function QuizzesPage() {
   // List view
   return (
     <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
+      {confirmModal}
       <div className="mx-auto max-w-3xl space-y-6">
         <PageHeader title="Practice Quizzes" subtitle="Pick a quiz to take, or ask the agent to make one from your materials." />
 
         <Reveal variant="up" delay={100}>
+          <div className="space-y-3">
           <form onSubmit={generate} className="flex gap-2 rounded-2xl border-2 border-ink bg-white p-2 shadow-[4px_4px_0_var(--color-ink)]">
             <input
               value={prompt}
@@ -178,6 +182,8 @@ export default function QuizzesPage() {
               {generating ? "Generating…" : <>Generate <FiSend aria-hidden /></>}
             </button>
           </form>
+          <FilePicker value={fileIds} onChange={setFileIds} />
+          </div>
         </Reveal>
 
         {error && <p role="alert" className="rounded-xl border-2 border-ink bg-coral/30 px-4 py-2 text-sm font-medium">{error}</p>}
