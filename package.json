@@ -9,13 +9,27 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@lancedb/lancedb": "^0.41.0",
+    "@langchain/core": "^1.5.1",
+    "@langchain/ollama": "^1.3.1",
+    "@langchain/textsplitters": "^1.0.2",
+    "apache-arrow": "^21.2.0",
+    "axios": "^1.21.1",
+    "firebase": "^13.4.0",
+    "jose": "^6.2.18",
     "next": "16.4.6",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "react-icons": "^5.7.0",
+    "react-markdown": "^10.1.0",
+    "remark-breaks": "^4.0.0",
+    "remark-gfm": "^4.0.1",
+    "unpdf": "^2.2.2",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
-    "@types/node": "^20",
+    "@types/node": "^22.20.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",

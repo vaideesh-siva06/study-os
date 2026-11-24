@@ -1,26 +1,88 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-fraunces), ui-serif, Georgia, serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --color-paper: #f6f1e7;
+  --color-ink: #12121c;
+  --color-indigo: #4f46ff;
+  --color-lemon: #ffe14d;
+  --color-coral: #ff6b4a;
+  --color-mint: #7ee0b5;
+  --color-sky: #8ecbff;
+  --color-lilac: #c9b8ff;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+:root {
+  color-scheme: light;
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+html { scroll-behavior: smooth; }
+body { background: var(--color-paper); color: var(--color-ink); font-family: var(--font-sans); }
+::selection { background: var(--color-lemon); color: var(--color-ink); }
+
+/* graph-paper background */
+.paper {
+  background-image:
+    radial-gradient(rgb(18 18 28 / .13) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* ---------- scroll reveal (see components/motion.tsx) ---------- */
+.rv {
+  opacity: 0;
+  transition:
+    opacity .8s cubic-bezier(.2,.7,.2,1) var(--d, 0ms),
+    transform .9s cubic-bezier(.2,.7,.2,1) var(--d, 0ms),
+    filter .8s ease var(--d, 0ms);
+}
+.rv[data-v="up"]    { transform: translateY(40px); }
+.rv[data-v="down"]  { transform: translateY(-40px); }
+.rv[data-v="left"]  { transform: translateX(-48px); }
+.rv[data-v="right"] { transform: translateX(48px); }
+.rv[data-v="scale"] { transform: scale(.9); }
+.rv[data-v="blur"]  { filter: blur(14px); transform: translateY(16px); }
+.rv[data-v="pop"]   { transform: scale(.5) rotate(-8deg); transition-timing-function: cubic-bezier(.34,1.56,.64,1); }
+.rv[data-v="tilt"]  { transform: translateY(40px) rotate(calc(var(--r, 0deg) + 8deg)); }
+.rv[data-in] { opacity: 1; transform: none; filter: none; }
+.rv[data-v="tilt"][data-in] { transform: rotate(var(--r, 0deg)); }
+
+/* highlighter swipe */
+.marker {
+  background: linear-gradient(var(--mk), var(--mk)) no-repeat 0 90% / 0% 45%;
+  transition: background-size .9s cubic-bezier(.6,.1,.2,1) var(--d, 0ms);
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  padding: 0 .12em;
+}
+.marker[data-in] { background-size: 100% 45%; }
+
+/* progress bar that fills when an ancestor Reveal becomes visible */
+.bar-fill { width: 0; transition: width 2.8s cubic-bezier(.5,0,.2,1) .4s; }
+[data-in] .bar-fill { width: 100%; }
+
+/* looping ambient motion */
+@keyframes floaty { 0%,100% { transform: translateY(0) rotate(var(--r,0deg)); } 50% { transform: translateY(-10px) rotate(var(--r,0deg)); } }
+@keyframes marquee { to { transform: translateX(-50%); } }
+@keyframes blink { 50% { opacity: 0; } }
+@keyframes spin-slow { to { transform: rotate(360deg); } }
+@keyframes ping-soft { 0% { box-shadow: 0 0 0 0 rgb(79 70 255 / .45); } 100% { box-shadow: 0 0 0 16px rgb(79 70 255 / 0); } }
+.animate-floaty { animation: floaty 7s ease-in-out infinite; }
+.animate-marquee { animation: marquee 38s linear infinite; }
+.animate-blink { animation: blink 1s steps(2) infinite; }
+.animate-spin-slow { animation: spin-slow 18s linear infinite; }
+.animate-ping-soft { animation: ping-soft 1.8s ease-out infinite; }
+
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details[open] .faq-plus { transform: rotate(45deg); background: var(--color-lemon); color: var(--color-ink); }
+
+@media (scripting: none) { .rv { opacity: 1; transform: none; filter: none; } }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .rv { opacity: 1 !important; transform: none !important; filter: none !important; transition: none; }
+  .rv[data-v="tilt"] { transform: rotate(var(--r, 0deg)) !important; }
+  .marker { background-size: 100% 45%; transition: none; }
+  .bar-fill { width: 100%; transition: none; }
+  .animate-floaty, .animate-marquee, .animate-blink, .animate-spin-slow, .animate-ping-soft { animation: none; }
 }

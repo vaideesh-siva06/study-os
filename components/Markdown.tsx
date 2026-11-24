@@ -1,0 +1,37 @@
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkBreaks from "remark-breaks";
+
+/** Renders model output as Markdown (bold, lists, headings, code) in the app's style. */
+export default function Markdown({ children }: { children: string }) {
+  return (
+    <div className="space-y-2 break-words">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkBreaks]}
+        components={{
+          p: (p) => <p className="leading-relaxed" {...p} />,
+          strong: (p) => <strong className="font-black" {...p} />,
+          em: (p) => <em className="italic" {...p} />,
+          h1: (p) => <h3 className="font-serif text-lg font-black" {...p} />,
+          h2: (p) => <h3 className="font-serif text-base font-black" {...p} />,
+          h3: (p) => <h4 className="font-bold" {...p} />,
+          h4: (p) => <h4 className="font-bold" {...p} />,
+          ul: (p) => <ul className="list-disc space-y-1 pl-5 marker:text-indigo" {...p} />,
+          ol: (p) => <ol className="list-decimal space-y-1 pl-5 marker:font-bold marker:text-indigo" {...p} />,
+          li: (p) => <li className="leading-relaxed" {...p} />,
+          a: (p) => <a className="font-bold text-indigo underline" target="_blank" rel="noreferrer noopener" {...p} />,
+          blockquote: (p) => <blockquote className="border-l-4 border-indigo pl-3 text-ink/80" {...p} />,
+          hr: () => <hr className="border-ink/20" />,
+          code: ({ className, ...p }) =>
+            className ? <code className={`${className} font-mono text-xs`} {...p} /> : <code className="rounded bg-ink/10 px-1 py-0.5 font-mono text-[0.85em]" {...p} />,
+          pre: (p) => <pre className="overflow-x-auto rounded-xl border-2 border-ink bg-white p-3" {...p} />,
+          table: (p) => <div className="overflow-x-auto"><table className="w-full border-collapse text-left text-xs" {...p} /></div>,
+          th: (p) => <th className="border-2 border-ink bg-lemon/60 px-2 py-1 font-bold" {...p} />,
+          td: (p) => <td className="border-2 border-ink px-2 py-1" {...p} />,
+        }}
+      >
+        {children}
+      </ReactMarkdown>
+    </div>
+  );
+}

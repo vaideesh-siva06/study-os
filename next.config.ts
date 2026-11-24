@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   experimental: {
     agentFeedback: true,
   },
+  serverExternalPackages: ["@lancedb/lancedb"], // native module, must not be bundled
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {
