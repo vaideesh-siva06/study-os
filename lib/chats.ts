@@ -2,7 +2,7 @@ import { collection, deleteDoc, doc, getDoc, getDocs, orderBy, query, serverTime
 import { auth, db } from "@/lib/firebase";
 
 /** Tutor chats live in Firestore at users/{uid}/chats/{chatId} (see firestore.rules). */
-export type ChatMessage = { role: "user" | "ai"; text: string; images?: string[] };
+export type ChatMessage = { role: "user" | "ai"; text: string; images?: string[]; video?: string }; // video: id of a rendered explainer (/api/videos/:id)
 export type ChatSummary = { id: string; title: string; updatedAt: Date | null };
 
 /** Waits for the SDK to restore its session; throws if the browser SDK isn't signed in. */

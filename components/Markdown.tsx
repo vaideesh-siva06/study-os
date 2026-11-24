@@ -1,6 +1,7 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
+import { renderMath } from "@/lib/latex";
 
 /** Renders model output as Markdown (bold, lists, headings, code) in the app's style. */
 export default function Markdown({ children }: { children: string }) {
@@ -30,7 +31,7 @@ export default function Markdown({ children }: { children: string }) {
           td: (p) => <td className="border-2 border-ink px-2 py-1" {...p} />,
         }}
       >
-        {children}
+        {renderMath(children)}
       </ReactMarkdown>
     </div>
   );

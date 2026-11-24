@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getUid } from "@/lib/materials";
-import { buildContext, FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, formatGuide, formatQuiz, formatSet, orchestrate, runFlashcardAgent, runGuideAgent, runQuizAgent, sourcesFromContext, streamGeneralAgent, streamVisionAgent, type Msg } from "@/lib/agents";
+import { parseSpec, renderVideo, videoReady } from "@/lib/video";
+import { buildContext, describeImages, FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, formatGuide, formatQuiz, formatSet, orchestrate, runFlashcardAgent, runGuideAgent, runQuizAgent, runVideoAgent, sourcesFromContext, streamGeneralAgent, streamVisionAgent, stripImages, type Msg } from "@/lib/agents";
 
 /**
  * Responds with newline-delimited JSON events so the browser can show progress:
@@ -34,7 +35,10 @@ export async function POST(req: NextRequest) {
       m.images = ok.length ? ok : undefined;
     }
   }
+  const lastMsg = messages[messages.length - 1];
   const hasImages = messages.some((m) => m.images?.length);
+  const newImage = lastMsg.role === "user" && Boolean(lastMsg.images?.length); // an image sent with this very message
+  let textMessages = stripImages(messages); // what every non-vision agent sees
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -55,8 +59,7 @@ export async function POST(req: NextRequest) {
       };
 
       try {
-        if (hasImages) {
-          // A conversation about an image: the vision model answers directly (no routing, no material search).
+        const askVision = async () => {
           status("Looking at your image");
           const answer = await streamVisionAgent(messages, req.signal);
           for await (const chunk of answer) {
@@ -64,11 +67,64 @@ export async function POST(req: NextRequest) {
             if (t) send({ type: "delta", text: t });
           }
           controller.close();
+        };
+
+        const lastText = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
+        status("Understanding your request");
+        const { agent: route, searchMaterials, refersToImage } = await orchestrate(messages);
+
+        // Plain questions about an image go to the vision model. A follow-up only goes back to an earlier
+        // image when the question actually depends on it; otherwise old images are ignored.
+        if (route === "general" && (newImage || (hasImages && refersToImage))) {
+          await askVision();
           return;
         }
-        const question = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
-        status("Understanding your request");
-        const { agent: route, searchMaterials } = await orchestrate(messages);
+
+        // A specialist (video, flashcards, quiz, guide) was asked for on a new image: the vision model
+        // transcribes the image first and the specialist works from that text.
+        let question = lastText;
+        if (newImage) {
+          status("Reading your image");
+          const description = await describeImages(lastMsg, req.signal);
+          if (description) {
+            question = `${lastText}\n\n[The student attached an image. Its contents:\n${description}]`.trim();
+            textMessages = [...textMessages.slice(0, -1), { role: "user", text: question }];
+          }
+        }
+
+        if (route === "video") {
+          if (!(await videoReady())) {
+            send({ type: "delta", text: "Video generation isn't set up on this machine yet. Follow `remotion/README.md` to install Remotion, then ask again." });
+            controller.close();
+            return;
+          }
+          const { context } = searchMaterials ? await gather(question) : { context: "" };
+          let previous: { reply: string; error: string } | undefined;
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            if (req.signal.aborted) return; // the student pressed Stop
+            status(attempt === 1 ? "Planning the video" : `Fixing the video plan (attempt ${attempt} of 3)`);
+            const reply = await runVideoAgent(textMessages, context, previous, req.signal);
+            const parsed = parseSpec(reply);
+            if (!parsed.ok) {
+              console.error(`Video attempt ${attempt} rejected:`, parsed.error);
+              previous = { reply, error: parsed.error };
+              continue;
+            }
+            status("Rendering the video with narration (this can take a few minutes)");
+            const r = await renderVideo(uid, parsed.spec, req.signal);
+            if (r.ok) {
+              send({ type: "result", kind: "video", text: "Here's a video walking through it. Ask me if you want a part explained differently.", videoId: r.id });
+              controller.close();
+              return;
+            }
+            if (req.signal.aborted) return;
+            console.error(`Video attempt ${attempt} failed:`, r.error);
+            previous = { reply, error: r.error };
+          }
+          send({ type: "delta", text: "Sorry, I couldn't get the video to render after a few tries. Try a simpler or more specific request, or ask me to explain it in text instead." });
+          controller.close();
+          return;
+        }
 
         const specialist = {
           flashcards: { label: "Creating flashcards", k: FLASHCARD_CONTEXT_CHUNKS },
@@ -100,7 +156,7 @@ export async function POST(req: NextRequest) {
         // Only search the student's materials when the question could use them.
         const { context, sources } = searchMaterials ? await gather(question) : { context: "", sources: [] as string[] };
         status("Writing the answer");
-        const answer = await streamGeneralAgent(messages, context, req.signal, Boolean(voice));
+        const answer = await streamGeneralAgent(textMessages, context, req.signal, Boolean(voice));
         let reply = "";
         for await (const chunk of answer) {
           const t = typeof chunk.content === "string" ? chunk.content : "";

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useConfirm } from "@/components/ConfirmModal";
-import { FiHeadphones, FiImage, FiMessageSquare, FiMic, FiPlus, FiSend, FiTrash2, FiX } from "react-icons/fi";
+import { FiHeadphones, FiImage, FiMessageSquare, FiMic, FiPlus, FiSend, FiSquare, FiTrash2, FiX } from "react-icons/fi";
 import { saveSet } from "@/lib/flashcards";
 import { saveQuiz } from "@/lib/quizzes";
 import { saveGuide } from "@/lib/guides";
@@ -13,7 +13,7 @@ import Markdown from "@/components/Markdown";
 import { Reveal } from "../../components/motion";
 import { useAuth } from "@/context/AuthContext";
 
-type Msg = { role: "user" | "ai"; text: string; images?: string[] }; // images: downscaled JPEG data URLs
+type Msg = { role: "user" | "ai"; text: string; images?: string[]; video?: string }; // images: downscaled JPEG data URLs; video: rendered explainer id
 
 const MAX_IMAGES = 4;
 
@@ -54,6 +54,8 @@ export default function TutorPage() {
   const [pending, setPending] = useState<string[]>([]); // images attached to the next message
   const fileInput = useRef<HTMLInputElement>(null);
   const [typing, setTyping] = useState(false);
+  const [busy, setBusy] = useState(false); // a request is in flight (from send until the reply finishes streaming)
+  const abortRef = useRef<AbortController | null>(null);
   const [steps, setSteps] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
   const [starters, setStarters] = useState(genericStarters);
@@ -273,7 +275,7 @@ export default function TutorPage() {
   };
 
   const startVoice = () => {
-    if (typing) return;
+    if (busy) return;
     rec.current?.stop();
     voiceOn.current = true;
     setVoiceOpen(true);
@@ -305,13 +307,13 @@ export default function TutorPage() {
   useEffect(() => () => { voiceOn.current = false; window.speechSynthesis?.cancel(); }, []);
 
   const newChat = () => {
-    if (typing) return;
+    if (busy) return;
     setChatId(crypto.randomUUID());
     setMsgs([]);
   };
 
   const openChat = async (id: string) => {
-    if (typing || id === chatId) return;
+    if (busy || id === chatId) return;
     try {
       setMsgs(await loadChat(id));
       setChatId(id);
@@ -321,7 +323,7 @@ export default function TutorPage() {
   };
 
   const removeChat = async (id: string) => {
-    if (typing || !(await ask("Delete this chat?"))) return;
+    if (busy || !(await ask("Delete this chat?"))) return;
     try {
       await deleteChat(id);
       setChats((c) => c.filter((x) => x.id !== id));
@@ -349,22 +351,27 @@ export default function TutorPage() {
   const send = async (t: string, voice = false): Promise<string | undefined> => {
     const v = t.trim();
     const images = voice ? [] : pending;
-    if ((!v && !images.length) || typing) return;
+    if ((!v && !images.length) || busy) return;
     rec.current?.stop();
     const history: Msg[] = [...msgs, { role: "user", text: v, ...(images.length ? { images } : {}) }];
     setMsgs(history);
     setText("");
     setPending([]);
     setTyping(true);
+    setBusy(true);
     setSteps([]);
     setNotice("");
+    const abort = new AbortController();
+    abortRef.current = abort;
     await persist(chatId, history); // save the user's message before the model answers
     let spoken = ""; // what voice mode reads aloud
+    let partial = ""; // reply text received so far (kept if the student stops generation)
     try {
       const res = await fetch("/api/tutor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages: history, voice }),
+        signal: abort.signal,
       });
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => null);
@@ -384,6 +391,7 @@ export default function TutorPage() {
           setSteps((s) => [...s, ev.text]);
         } else if (ev.type === "delta") {
           reply += ev.text;
+          partial = reply;
           const snapshot = reply;
           const first = !started;
           started = true;
@@ -396,7 +404,9 @@ export default function TutorPage() {
           // Flashcard, quiz and guide agents: save the result and show it in the chat.
           let note = "";
           try {
-            if (ev.kind === "guide") {
+            if (ev.kind === "video") {
+              // Already stored server-side; the chat just references it.
+            } else if (ev.kind === "guide") {
               await saveGuide(ev.guide);
               note = "\n\nSaved to your Study Guides page.";
             } else if (ev.kind === "quiz") {
@@ -409,7 +419,7 @@ export default function TutorPage() {
           } catch (e) {
             note = `\n\n(Couldn't save it: ${(e as Error).message})`;
           }
-          final = { role: "ai", text: ev.text + note };
+          final = { role: "ai", text: ev.text + note, ...(ev.kind === "video" ? { video: ev.videoId } : {}) };
           setMsgs((m) => [...m, final!]);
           setTyping(false);
         }
@@ -427,12 +437,20 @@ export default function TutorPage() {
       spoken = final ? "Done. I made that and saved it. You can see it in the chat." : reply;
       if (saved) await persist(chatId, [...history, saved]);
     } catch (e) {
-      console.error(e);
-      const detail = e instanceof Error ? e.message : "";
-      spoken = "Sorry, I couldn't get a response.";
-      setMsgs((m) => [...m, { role: "ai", text: `Sorry — I couldn't get a response. ${detail}`.trim() }]);
+      if (abort.signal.aborted) {
+        // The student pressed Stop: keep whatever text already arrived, add nothing else.
+        spoken = "";
+        if (partial) await persist(chatId, [...history, { role: "ai", text: partial }]);
+      } else {
+        console.error(e);
+        const detail = e instanceof Error ? e.message : "";
+        spoken = "Sorry, I couldn't get a response.";
+        setMsgs((m) => [...m, { role: "ai", text: `Sorry — I couldn't get a response. ${detail}`.trim() }]);
+      }
     } finally {
       setTyping(false);
+      setBusy(false);
+      abortRef.current = null;
       void refreshChats();
     }
     return spoken;
@@ -463,7 +481,7 @@ export default function TutorPage() {
         className={`flex w-full items-end gap-2 border-2 border-ink bg-white focus-within:shadow-[3px_3px_0_var(--color-indigo)] ${big ? "rounded-2xl py-2 pl-3 pr-2 shadow-[4px_4px_0_var(--color-ink)]" : "rounded-xl py-1.5 pl-2 pr-1.5"}`}
       >
         <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
-        <button type="button" onClick={() => fileInput.current?.click()} disabled={typing || pending.length >= MAX_IMAGES} aria-label="Attach an image" title="Attach an image" className={`${btn} bg-white`}><FiImage /></button>
+        <button type="button" onClick={() => fileInput.current?.click()} disabled={busy || pending.length >= MAX_IMAGES} aria-label="Attach an image" title="Attach an image" className={`${btn} bg-white`}><FiImage /></button>
         {listening ? (
           <div role="status" aria-label="Listening" className={`flex min-w-0 flex-1 items-center justify-center gap-1 ${big ? "h-11" : "h-9"}`}>
             <style>{"@keyframes mic-bar{0%,100%{transform:scaleY(.25)}50%{transform:scaleY(1)}}"}</style>
@@ -490,7 +508,7 @@ export default function TutorPage() {
               // Enter sends, Shift+Enter inserts a newline (ignore IME composition).
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                if ((text.trim() || pending.length) && !typing) send(text);
+                if ((text.trim() || pending.length) && !busy) send(text);
               }
             }}
             placeholder={big ? "Ask anything about your study materials…" : "Type a message…"}
@@ -502,9 +520,13 @@ export default function TutorPage() {
           <button type="button" onClick={toggleMic} aria-label={listening ? "Stop voice input" : "Speak your message"} aria-pressed={listening} className={`${btn} ${listening ? "animate-pulse bg-coral" : "bg-white"}`}><FiMic /></button>
         )}
         {speechOk && ttsOk && (
-          <button type="button" onClick={startVoice} disabled={typing || listening} aria-label="Talk with the tutor" title="Talk with the tutor" className={`${btn} bg-mint`}><FiHeadphones /></button>
+          <button type="button" onClick={startVoice} disabled={busy || listening} aria-label="Talk with the tutor" title="Talk with the tutor" className={`${btn} bg-mint`}><FiHeadphones /></button>
         )}
-        <button type="submit" disabled={(!text.trim() && !pending.length) || typing || listening} aria-label="Send" className={`${btn} bg-indigo text-white`}><FiSend /></button>
+        {busy ? (
+          <button type="button" onClick={() => abortRef.current?.abort()} aria-label="Stop generating" title="Stop generating" className={`${btn} bg-coral`}><FiSquare /></button>
+        ) : (
+          <button type="submit" disabled={(!text.trim() && !pending.length) || listening} aria-label="Send" className={`${btn} bg-indigo text-white`}><FiSend /></button>
+        )}
       </form>
       </div>
     );
@@ -520,7 +542,7 @@ export default function TutorPage() {
 
         <div className="grid gap-6 md:grid-cols-[18rem_1fr]">
           <aside className="flex max-h-60 flex-col rounded-3xl border-2 border-ink bg-white p-3 shadow-[4px_4px_0_var(--color-ink)] md:h-[calc(100vh-14rem)] md:max-h-none md:min-h-[420px]">
-            <button type="button" onClick={newChat} disabled={typing} className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-ink bg-indigo py-2 text-sm font-bold text-white transition hover:-translate-y-0.5 disabled:opacity-50">
+            <button type="button" onClick={newChat} disabled={busy} className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-ink bg-indigo py-2 text-sm font-bold text-white transition hover:-translate-y-0.5 disabled:opacity-50">
               <FiPlus aria-hidden /> New chat
             </button>
             <p className="px-2 pb-1 pt-3 font-mono text-[11px] font-bold uppercase tracking-widest text-ink/50">Your chats</p>
@@ -587,7 +609,10 @@ export default function TutorPage() {
                           {m.text && <p className="whitespace-pre-line">{m.text}</p>}
                         </div>
                       ) : (
-                        <div className="max-w-[85%] xl:max-w-3xl rounded-2xl rounded-bl-sm border-2 border-ink bg-paper px-4 py-2.5 text-sm"><Markdown>{m.text}</Markdown></div>
+                        <div className="max-w-[85%] xl:max-w-3xl rounded-2xl rounded-bl-sm border-2 border-ink bg-paper px-4 py-2.5 text-sm">
+                          {m.video && <video controls preload="metadata" src={`/api/videos/${m.video}`} className="mb-2 w-full rounded-xl border-2 border-ink bg-black" />}
+                          <Markdown>{m.text}</Markdown>
+                        </div>
                       )}
                       </div>
                     ))}

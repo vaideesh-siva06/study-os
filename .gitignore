@@ -42,3 +42,6 @@ next-env.d.ts
 
 # local uploaded materials
 /storage/
+
+# remotion deps + browser cache
+/remotion/node_modules/

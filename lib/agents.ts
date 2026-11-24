@@ -9,7 +9,7 @@ export type FlashcardSet = { title: string; cards: Flashcard[] };
 export type QuizQuestion = { question: string; options: string[]; answerIndex: number; explanation: string; source?: string };
 export type Quiz = { title: string; questions: QuizQuestion[] };
 export type StudyGuide = { title: string; content: string; sources: string[] };
-export type Route = "general" | "flashcards" | "quiz" | "guide";
+export type Route = "general" | "flashcards" | "quiz" | "guide" | "video";
 
 const toMessages = (msgs: Msg[]): BaseMessage[] =>
   msgs.map((m) =>
@@ -21,6 +21,10 @@ const toMessages = (msgs: Msg[]): BaseMessage[] =>
             : m.text,
         ),
   );
+
+/** Text-only copy of a conversation: images are dropped and replaced with a marker so the text models never see them. */
+export const stripImages = (msgs: Msg[]): Msg[] =>
+  msgs.map((m) => (m.images?.length ? { role: m.role, text: `${m.text}\n[image attached]`.trim() } : m));
 
 /** RAG: excerpts from the user's uploaded materials relevant to the question, as prompt text. */
 export async function buildContext(uid: string, question: string, k?: number, materialIds?: string[], minScore?: number): Promise<string> {
@@ -41,17 +45,23 @@ export async function buildContext(uid: string, question: string, k?: number, ma
 
 // ── Orchestrator ─────────────────────────────────────────────────────────────
 const routeSchema = z.object({
-  agent: z.enum(["general", "flashcards", "quiz", "guide"]).describe("Which agent should handle the latest user message"),
+  agent: z.enum(["general", "flashcards", "quiz", "guide", "video"]).describe("Which agent should handle the latest user message"),
   searchMaterials: z
     .boolean()
     .describe(
       "true if answering could benefit from the student's uploaded course materials (subject-matter questions, anything about their notes, lectures or files). " +
         "false for greetings, thanks, small talk, questions about the app or the conversation itself, and general study-planning or advice.",
     ),
+  refersToImage: z
+    .boolean()
+    .describe(
+      'true ONLY if the latest message needs an image shared earlier in the conversation (messages marked "[image attached]"), e.g. "what about part b?", "explain that diagram", "I still don\'t get the second step". ' +
+        "false if it is a new topic or question that can be answered without looking at the image again, or if there are no images.",
+    ),
 });
 
 /** Decides which specialist agent handles the latest message. Falls back to the general agent on any failure. */
-export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; searchMaterials: boolean }> {
+export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; searchMaterials: boolean; refersToImage: boolean }> {
   try {
     const router = createModel("router", 0).withStructuredOutput(routeSchema);
     const out = await router.invoke([
@@ -60,14 +70,20 @@ export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; sear
           '- "flashcards": the student asks to create, make, generate or build flashcards / a flashcard set / study cards.\n' +
           '- "quiz": the student asks to create, make, generate or build a practice quiz / practice test / multiple-choice questions.\n' +
           '- "guide": the student asks to create, make, write or generate a study guide / study notes / summary / cheat sheet / outline.\n' +
+          '- "video": ONLY when the student explicitly asks for a video or an animation by name (e.g. "make a video explaining this", "can you animate how this works"). Never choose "video" just because a visual or step-by-step explanation would help, and never for plain questions, even about diagrams or images: those are "general".\n' +
           '- "general": everything else (explanations, questions, homework help, study plans).',
       ),
-      ...toMessages(messages.slice(-4)),
+      ...toMessages(stripImages(messages.slice(-4))),
     ]);
+    // Safety net: a video is only made when the latest message literally asks for one.
+    if (out.agent === "video") {
+      const last = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
+      if (!/\b(videos?|animat\w*|clips?)\b/i.test(last)) out.agent = "general";
+    }
     return out;
   } catch (e) {
     console.error("Orchestrator failed, using general agent:", e);
-    return { agent: "general", searchMaterials: true };
+    return { agent: "general", searchMaterials: true, refersToImage: true };
   }
 }
 
@@ -90,6 +106,21 @@ const VISION_PROMPT =
 
 export async function streamVisionAgent(messages: Msg[], signal?: AbortSignal) {
   return createModel("vision", 0.3, { numCtx: 8192 }).stream([new SystemMessage(VISION_PROMPT), ...toMessages(messages.slice(-12))], { signal });
+}
+
+/** Text description of the images in one message, so text-only specialist agents (video, flashcards, quiz, guide) can use them. */
+export async function describeImages(msg: Msg, signal?: AbortSignal): Promise<string> {
+  const out = await createModel("vision", 0.1, { numCtx: 8192 }).invoke(
+    [
+      new SystemMessage(
+        "You read images for another AI. Transcribe ALL text, equations, numbers and labels in the image exactly, and describe any diagram, graph or figure (shapes, axes, arrows, relationships) precisely. " +
+          "Do not solve, explain or answer anything; only report what is in the image. Plain text, no preamble.",
+      ),
+      ...toMessages([{ role: "user", text: "Describe this image in full detail.", images: msg.images }]),
+    ],
+    { signal },
+  );
+  return typeof out.content === "string" ? out.content.trim() : "";
 }
 
 // ── Flashcard agent ──────────────────────────────────────────────────────────
@@ -290,4 +321,52 @@ export async function runGuideAgent(request: string, context: string): Promise<S
 /** Plain-text rendering of a guide for the chat window. */
 export function formatGuide(g: StudyGuide) {
   return `I made a study guide: ${g.title}\n\n${g.content}` + (g.sources.length ? `\n\nSources: ${g.sources.join(", ")}` : "");
+}
+
+// ── Video agent: writes a JSON scene spec that Remotion renders (see lib/video.ts) ──
+const videoPrompt = `You plan short narrated explainer videos for a college student. A video is a list of scenes; each scene shows one slide while a voice reads its "narration".
+
+OUTPUT: exactly one JSON object in a json code block, nothing else:
+{ "title": "...", "scenes": [ ... ] }
+
+Each scene has "type", "narration" and the fields for its type:
+- "title":   { "heading", "subtitle"? }                      opening slide
+- "steps":   { "heading"?, "lines": [{ "text", "note"? }] }  1-5 lines revealed one by one; use for equations and worked solutions. "text" is the math/result shown, "note" is a short label of what was done ("subtract 3 from both sides")
+- "bullets": { "heading", "items": ["..."] }                 1-5 key points
+- "graph":   { "heading"?, "fn", "xMin", "xMax", "caption"? } plots y = fn(x). fn uses x, + - * / ^ ( ), pi, e and sin cos tan sqrt abs ln log exp, e.g. "x^2 - 4" or "2*sin(x)"
+- "flow":    { "heading"?, "nodes": ["..."] }                2-6 boxes joined by arrows; use for processes, pipelines, cause and effect
+- "answer":  { "heading"?, "text" }                          the final result, highlighted
+- "code":    { "heading"?, "code" }                          up to 12 short lines of code
+
+Rules:
+- 5 to 9 scenes, about 60-90 seconds total. Start with a "title" scene, walk through the idea or solution step by step, and end with an "answer" scene (or a closing "bullets" recap for a concept).
+- "narration" is 1-3 short spoken sentences in plain words ("x squared", never "x^2"; no symbols, no markdown). It should explain what the slide shows.
+- Slide text must be short (a line fits about 40 characters). Write math with unicode: x², √, ×, ÷, ½, π, ∞, ∫, ≤, ≥, ≠, →, x₁. No LaTeX.
+- For a worked problem show every intermediate step and check the answer by substituting it back. Use "graph" whenever a function or its shape matters.
+- Valid JSON only: double quotes, no comments, no trailing commas.
+
+EXAMPLE (format only; yours should be richer):
+\`\`\`json
+{ "title": "Solving 2x + 3 = 11", "scenes": [
+  { "type": "title", "heading": "Solving 2x + 3 = 11", "subtitle": "A linear equation, step by step", "narration": "Let's solve the equation two x plus three equals eleven." },
+  { "type": "steps", "heading": "Isolate x", "lines": [ { "text": "2x + 3 = 11" }, { "text": "2x = 8", "note": "subtract 3 from both sides" }, { "text": "x = 4", "note": "divide both sides by 2" } ], "narration": "First subtract three from both sides, which leaves two x equals eight. Then divide both sides by two." },
+  { "type": "steps", "heading": "Check", "lines": [ { "text": "2(4) + 3 = 11 ✓", "note": "substitute x = 4 back in" } ], "narration": "To check, put four back in. Two times four plus three is eleven, so it works." },
+  { "type": "answer", "text": "x = 4", "narration": "So x equals four." }
+] }
+\`\`\``;
+
+/** Writes (or, given the previous reply and its error, repairs) the scene spec for the request. Returns the raw reply. */
+export async function runVideoAgent(messages: Msg[], context: string, previous?: { reply: string; error: string }, signal?: AbortSignal) {
+  const msgs: BaseMessage[] = [
+    new SystemMessage(videoPrompt + context),
+    ...toMessages(messages.slice(-6)),
+  ];
+  if (previous) {
+    msgs.push(
+      new AIMessage(previous.reply),
+      new HumanMessage(`That spec failed with:\n${previous.error}\n\nFix it and reply with the complete corrected JSON in one json code block.`),
+    );
+  }
+  const out = await createModel("video", 0.2, { numCtx: 12288 }).invoke(msgs, { signal });
+  return typeof out.content === "string" ? out.content : "";
 }

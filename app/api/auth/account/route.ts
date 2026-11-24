@@ -3,6 +3,7 @@ import { verifyAuthToken } from "@/lib/jwt";
 import { FirebaseRestError, deleteAccount, reauthenticate } from "@/lib/firebase-rest";
 import { deleteAllMaterials } from "@/lib/materials";
 import { removeUserIndex } from "@/lib/rag";
+import { deleteUserVideos } from "@/lib/video";
 
 /**
  * DELETE /api/auth/account
@@ -39,6 +40,7 @@ export async function DELETE(req: NextRequest) {
   try {
     await deleteAllMaterials(session.uid);
     await removeUserIndex(session.uid);
+    await deleteUserVideos(session.uid);
   } catch (err) {
     console.error("[account] local cleanup failed:", err);
   }
