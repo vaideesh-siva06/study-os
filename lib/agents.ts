@@ -20,8 +20,9 @@ export async function buildContext(uid: string, question: string, k?: number): P
     const hits = await retrieve(uid, question, k);
     if (!hits.length) return "";
     return (
-      "\n\nExcerpts from the student's uploaded study materials (use them when relevant and name the source file; " +
-      "if they don't cover the request, rely on general knowledge and say so):\n\n" +
+      "\n\nExcerpts from the student's uploaded study materials (only use them if they actually help answer the question; " +
+      "ignore any that are irrelevant, and when you do use one, name its source file in your answer; " +
+      "if they don't cover the request, just answer from general knowledge without mentioning the excerpts):\n\n" +
       hits.map((h, i) => `[${i + 1}] (${h.source})\n${h.text}`).join("\n\n")
     );
   } catch (e) {
@@ -33,10 +34,16 @@ export async function buildContext(uid: string, question: string, k?: number): P
 // ── Orchestrator ─────────────────────────────────────────────────────────────
 const routeSchema = z.object({
   agent: z.enum(["general", "flashcards", "quiz", "guide"]).describe("Which agent should handle the latest user message"),
+  searchMaterials: z
+    .boolean()
+    .describe(
+      "true if answering could benefit from the student's uploaded course materials (subject-matter questions, anything about their notes, lectures or files). " +
+        "false for greetings, thanks, small talk, questions about the app or the conversation itself, and general study-planning or advice.",
+    ),
 });
 
 /** Decides which specialist agent handles the latest message. Falls back to the general agent on any failure. */
-export async function orchestrate(messages: Msg[]): Promise<Route> {
+export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; searchMaterials: boolean }> {
   try {
     const router = createModel("router", 0).withStructuredOutput(routeSchema);
     const out = await router.invoke([
@@ -49,10 +56,10 @@ export async function orchestrate(messages: Msg[]): Promise<Route> {
       ),
       ...toMessages(messages.slice(-4)),
     ]);
-    return out.agent;
+    return out;
   } catch (e) {
     console.error("Orchestrator failed, using general agent:", e);
-    return "general";
+    return { agent: "general", searchMaterials: true };
   }
 }
 
@@ -60,8 +67,11 @@ export async function orchestrate(messages: Msg[]): Promise<Route> {
 const GENERAL_PROMPT =
   "You are StudyOS, a friendly, concise AI tutor helping a college student study. Explain clearly, use examples, and ask a short follow-up question when helpful. Format replies in Markdown: **bold** for key terms, short bullet or numbered lists for steps and points, and no headings unless the answer is long.";
 
-export async function streamGeneralAgent(messages: Msg[], context: string, signal?: AbortSignal) {
-  return createModel("general").stream([new SystemMessage(GENERAL_PROMPT + context), ...toMessages(messages.slice(-20))], { signal });
+const VOICE_PROMPT =
+  "\n\nThe student is talking to you by voice and your reply will be read aloud. Answer conversationally in 1-3 short sentences. Use plain spoken language only: no Markdown, lists, symbols, or file citations.";
+
+export async function streamGeneralAgent(messages: Msg[], context: string, signal?: AbortSignal, voice = false) {
+  return createModel("general").stream([new SystemMessage(GENERAL_PROMPT + (voice ? VOICE_PROMPT : "") + context), ...toMessages(messages.slice(-20))], { signal });
 }
 
 // ── Flashcard agent ──────────────────────────────────────────────────────────
@@ -231,7 +241,7 @@ function cleanGuide(text: string) {
 }
 
 /** File names of the excerpts the model was given (they appear as "[n] (file name)" in the context). */
-function sourcesFromContext(context: string) {
+export function sourcesFromContext(context: string) {
   return [...new Set([...context.matchAll(/^\[\d+\] \((.+)\)$/gm)].map((m) => m[1]))];
 }
 

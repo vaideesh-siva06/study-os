@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FiMessageSquare, FiPlus, FiSend, FiTrash2 } from "react-icons/fi";
+import { FiHeadphones, FiMessageSquare, FiMic, FiPlus, FiSend, FiTrash2 } from "react-icons/fi";
 import { saveSet } from "@/lib/flashcards";
 import { saveQuiz } from "@/lib/quizzes";
 import { saveGuide } from "@/lib/guides";
 import { deleteChat, listChats, loadChat, saveChat, type ChatSummary } from "@/lib/chats";
+import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
 import Markdown from "@/components/Markdown";
 import { Reveal } from "../../components/motion";
@@ -13,8 +14,18 @@ import { useAuth } from "@/context/AuthContext";
 
 type Msg = { role: "user" | "ai"; text: string };
 
-const starters = ["Explain integration by parts", "Quiz me on derivatives", "Help me plan my finals study"];
-const followUps = ["Yes, show an example", "Give me more practice problems", "Explain it simply"];
+const genericStarters = ["Summarize my study materials", "Quiz me on what I've uploaded", "Help me plan my study week"];
+
+/** Build suggestions from the user's own materials; fall back to generic ones. */
+function buildStarters(names: string[]): string[] {
+  const topics = names
+    .map((n) => n.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  if (topics.length === 0) return genericStarters;
+  const out = [`Summarize ${topics[0]}`, `Quiz me on ${topics[topics.length > 1 ? 1 : 0]}`, ...(topics[2] ? [`Make flashcards for ${topics[2]}`] : [genericStarters[2]])];
+  return out;
+}
 
 export default function TutorPage() {
   const [chats, setChats] = useState<ChatSummary[]>([]);
@@ -22,7 +33,12 @@ export default function TutorPage() {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState("");
   const [typing, setTyping] = useState(false);
+  const [steps, setSteps] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
+  const [starters, setStarters] = useState(genericStarters);
+  const [listening, setListening] = useState(false);
+  const [speechOk, setSpeechOk] = useState(false);
+  const rec = useRef<any>(null); // eslint-disable-line @typescript-eslint/no-explicit-any
   const end = useRef<HTMLDivElement>(null);
   const { user } = useAuth();
 
@@ -37,7 +53,235 @@ export default function TutorPage() {
 
   useEffect(() => {
     void refreshChats();
+    api
+      .get("/materials")
+      .then(({ data }) => setStarters(buildStarters((data.materials as { name: string }[]).map((m) => m.name))))
+      .catch(() => {});
   }, []);
+
+  // Voice input via the browser's Web Speech API (not available in every browser).
+  useEffect(() => {
+    const w = window as unknown as Record<string, unknown>;
+    setSpeechOk(Boolean(w.SpeechRecognition || w.webkitSpeechRecognition));
+    return () => rec.current?.stop();
+  }, []);
+
+  const toggleMic = () => {
+    if (listening) {
+      rec.current?.stop();
+      return;
+    }
+    const w = window as unknown as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const SR = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SR) return;
+    const r = new SR();
+    r.lang = navigator.language || "en-US";
+    r.continuous = true;
+    r.interimResults = true;
+    const base = text.trim();
+    let heard = "";
+    r.onresult = (e: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+      heard = "";
+      for (let i = 0; i < e.results.length; i++) heard += e.results[i][0].transcript;
+    };
+    r.onerror = (e: { error: string }) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") setNotice("Microphone access is blocked. Allow it in your browser settings to use voice input.");
+      else if (e.error !== "no-speech" && e.error !== "aborted") setNotice("Voice input stopped unexpectedly.");
+    };
+    // The words only appear in the box once the user stops listening.
+    r.onend = () => {
+      setListening(false);
+      const said = heard.trim();
+      if (said) setText((base ? base + " " : "") + said);
+    };
+    rec.current = r;
+    setNotice("");
+    setListening(true);
+    r.start();
+  };
+
+  // ── Voice conversation: listen -> send to the tutor -> speak the reply -> listen again ──
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceState, setVoiceState] = useState<"listening" | "thinking" | "speaking">("listening");
+  const [heardNow, setHeardNow] = useState("");
+  const voiceOn = useRef(false);
+  const vrec = useRef<any>(null); // eslint-disable-line @typescript-eslint/no-explicit-any
+  const [ttsOk, setTtsOk] = useState(false);
+  useEffect(() => setTtsOk("speechSynthesis" in window), []);
+
+  const plainSpeech = (t: string) =>
+    t.replace(/\*\*Sources:\*\*[\s\S]*$/, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`#>]+/g, "").replace(/^\s*[-•]\s+/gm, "").replace(/\s+/g, " ").trim();
+
+  /** Pick the most natural-sounding voice the browser/OS offers (all free, built in). */
+  const bestVoice = () => {
+    const lang = (navigator.language || "en-US").slice(0, 2);
+    const score = (v: SpeechSynthesisVoice) =>
+      (v.lang.startsWith(lang) ? 100 : 0) +
+      (/natural|neural/i.test(v.name) ? 50 : 0) +
+      (/premium|enhanced/i.test(v.name) ? 40 : 0) +
+      (/google/i.test(v.name) ? 30 : 0) +
+      (/samantha|ava|allison|serena|daniel|karen/i.test(v.name) ? 20 : 0) +
+      (v.localService ? 0 : 5) -
+      (/compact|novelty|fred|zarvox|bad news|bells|whisper/i.test(v.name) ? 100 : 0);
+    return window.speechSynthesis.getVoices().sort((a, b) => score(b) - score(a))[0];
+  };
+
+  const listenTurn = () => {
+    if (!voiceOn.current) return;
+    const w = window as unknown as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const SR = w.SpeechRecognition || w.webkitSpeechRecognition;
+    const r = new SR();
+    r.lang = navigator.language || "en-US";
+    r.interimResults = true;
+    let heard = "";
+    let failed = false;
+    r.onresult = (e: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+      heard = "";
+      for (let i = 0; i < e.results.length; i++) heard += e.results[i][0].transcript;
+      setHeardNow(heard);
+    };
+    r.onerror = (e: { error: string }) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        failed = true;
+        setNotice("Microphone access is blocked. Allow it in your browser settings to use voice.");
+        stopVoice();
+      }
+    };
+    r.onend = async () => {
+      if (!voiceOn.current || failed) return;
+      const said = heard.trim();
+      if (!said) return listenTurn(); // silence: keep listening
+      setVoiceState("thinking");
+      const reply = await sendRef.current(said, true);
+      if (!voiceOn.current) return;
+      speak(plainSpeech(reply || "Sorry, I didn't catch that."));
+    };
+    vrec.current = r;
+    setHeardNow("");
+    setVoiceState("listening");
+    try { r.start(); } catch { /* already started */ }
+  };
+
+  // Optional free, open-source neural voice (Kokoro-82M) that runs in the browser after a one-time download.
+  const [hq, setHq] = useState(false);
+  const [hqStatus, setHqStatus] = useState<"" | "loading" | "ready" | "failed">("");
+  const [hqPct, setHqPct] = useState(0);
+  const kokoro = useRef<any>(null); // eslint-disable-line @typescript-eslint/no-explicit-any
+  const speakId = useRef(0);
+  const stopPlay = useRef<(() => void) | null>(null);
+  const utter = useRef<SpeechSynthesisUtterance | null>(null);
+
+  useEffect(() => {
+    try { setHq(localStorage.getItem("voiceHQ") === "1"); } catch { /* storage unavailable */ }
+  }, []);
+
+  const loadKokoro = async () => {
+    if (kokoro.current) return setHqStatus("ready");
+    setHqStatus("loading");
+    try {
+      const { KokoroTTS } = await import("kokoro-js");
+      const gpu = "gpu" in navigator;
+      kokoro.current = await KokoroTTS.from_pretrained("onnx-community/Kokoro-82M-v1.0-ONNX", {
+        dtype: gpu ? "fp32" : "q8",
+        device: gpu ? "webgpu" : "wasm",
+        progress_callback: (p: { status?: string; progress?: number }) => { if (p.status === "progress" && p.progress) setHqPct(Math.round(p.progress)); },
+      });
+      setHqStatus("ready");
+    } catch (e) {
+      console.error("Kokoro failed to load:", e);
+      setHq(false);
+      setHqStatus("failed");
+    }
+  };
+
+  const toggleHq = () => {
+    const next = !hq;
+    setHq(next);
+    try { localStorage.setItem("voiceHQ", next ? "1" : "0"); } catch { /* ignore */ }
+    if (next) void loadKokoro();
+  };
+
+  const stopSpeech = () => {
+    speakId.current++;
+    stopPlay.current?.();
+    if (utter.current) utter.current.onend = utter.current.onerror = null;
+    window.speechSynthesis?.cancel();
+  };
+
+  const speakBrowser = (t: string) => {
+    const u = new SpeechSynthesisUtterance(t);
+    const v = bestVoice();
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = 1.02;
+    u.onend = u.onerror = () => { if (voiceOn.current) listenTurn(); };
+    utter.current = u;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(u);
+  };
+
+  const speakHQ = async (t: string) => {
+    const id = ++speakId.current;
+    try {
+      const parts = t.match(/[^.!?]+[.!?]*/g)?.map((x) => x.trim()).filter(Boolean) ?? [t];
+      const gen = (x: string): Promise<string> => kokoro.current.generate(x, { voice: "af_heart" }).then((a: { toBlob: () => Blob }) => URL.createObjectURL(a.toBlob()));
+      let next = gen(parts[0]);
+      for (let i = 0; i < parts.length; i++) {
+        const url = await next;
+        if (id !== speakId.current) return URL.revokeObjectURL(url);
+        if (i + 1 < parts.length) next = gen(parts[i + 1]); // prepare the next sentence while this one plays
+        await new Promise<void>((done) => {
+          const audio = new Audio(url);
+          stopPlay.current = () => { audio.pause(); done(); };
+          audio.onended = audio.onerror = () => done();
+          audio.play().catch(() => done());
+        });
+        URL.revokeObjectURL(url);
+        if (id !== speakId.current) return;
+      }
+      if (voiceOn.current) listenTurn();
+    } catch (e) {
+      console.error("Natural voice failed, using the browser voice:", e);
+      if (id === speakId.current && voiceOn.current) speakBrowser(t);
+    }
+  };
+
+  const speak = (t: string) => {
+    setVoiceState("speaking");
+    if (hq && kokoro.current) void speakHQ(t);
+    else speakBrowser(t);
+  };
+
+  const startVoice = () => {
+    if (typing) return;
+    rec.current?.stop();
+    voiceOn.current = true;
+    setVoiceOpen(true);
+    if (hq) void loadKokoro();
+    listenTurn();
+  };
+
+  function stopVoice() {
+    voiceOn.current = false;
+    vrec.current?.stop();
+    stopSpeech();
+    setVoiceOpen(false);
+  }
+
+  // Tapping the circle while the tutor talks interrupts it and starts listening.
+  const tapCircle = () => {
+    if (voiceState === "speaking") {
+      stopSpeech();
+      listenTurn();
+    }
+  };
+
+  useEffect(() => {
+    if (!voiceOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && stopVoice();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [voiceOpen]);
+  useEffect(() => () => { voiceOn.current = false; window.speechSynthesis?.cancel(); }, []);
 
   const newChat = () => {
     if (typing) return;
@@ -70,91 +314,135 @@ export default function TutorPage() {
     end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [msgs, typing]);
 
-  const send = async (t: string) => {
+  const send = async (t: string, voice = false): Promise<string | undefined> => {
     const v = t.trim();
     if (!v || typing) return;
+    rec.current?.stop();
     const history: Msg[] = [...msgs, { role: "user", text: v }];
     setMsgs(history);
     setText("");
     setTyping(true);
+    setSteps([]);
     setNotice("");
     await persist(chatId, history); // save the user's message before the model answers
+    let spoken = ""; // what voice mode reads aloud
     try {
       const res = await fetch("/api/tutor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: history }),
+        body: JSON.stringify({ messages: history, voice }),
       });
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => null);
         throw new Error(err?.error || "Request failed");
       }
-      // Flashcard and quiz agents reply with JSON: save the result to Firestore and show it in the chat.
-      if (res.headers.get("content-type")?.includes("application/json")) {
-        const data = await res.json();
-        let note = "";
-        try {
-          if (data.type === "guide") {
-            await saveGuide(data.guide);
-            note = "\n\nSaved to your Study Guides page.";
-          } else if (data.type === "quiz") {
-            await saveQuiz(data.quiz);
-            note = "\n\nSaved to your Practice Quizzes page.";
-          } else {
-            await saveSet(data.set);
-            note = "\n\nSaved to your Flashcards page.";
-          }
-        } catch (e) {
-          note = `\n\n(Couldn't save it: ${(e as Error).message})`;
-        }
-        const reply: Msg = { role: "ai", text: data.text + note };
-        setMsgs((m) => [...m, reply]);
-        setTyping(false);
-        await persist(chatId, [...history, reply]);
-        return;
-      }
+      // The server streams one JSON event per line: status steps, answer text, or a finished flashcard/quiz/guide.
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
+      let buffer = "";
       let reply = "";
       let started = false;
-      const finish = async () => { if (reply) await persist(chatId, [...history, { role: "ai", text: reply }]); };
+      let final: Msg | null = null;
+      const handle = async (line: string) => {
+        if (!line.trim()) return;
+        const ev = JSON.parse(line);
+        if (ev.type === "status") {
+          setSteps((s) => [...s, ev.text]);
+        } else if (ev.type === "delta") {
+          reply += ev.text;
+          const snapshot = reply;
+          const first = !started;
+          started = true;
+          setTyping(false);
+          // First chunk adds the AI bubble; later chunks update it in place.
+          setMsgs((m) => (first ? [...m, { role: "ai", text: snapshot }] : [...m.slice(0, -1), { role: "ai", text: snapshot }]));
+        } else if (ev.type === "error") {
+          throw new Error(ev.error);
+        } else if (ev.type === "result") {
+          // Flashcard, quiz and guide agents: save the result and show it in the chat.
+          let note = "";
+          try {
+            if (ev.kind === "guide") {
+              await saveGuide(ev.guide);
+              note = "\n\nSaved to your Study Guides page.";
+            } else if (ev.kind === "quiz") {
+              await saveQuiz(ev.quiz);
+              note = "\n\nSaved to your Practice Quizzes page.";
+            } else {
+              await saveSet(ev.set);
+              note = "\n\nSaved to your Flashcards page.";
+            }
+          } catch (e) {
+            note = `\n\n(Couldn't save it: ${(e as Error).message})`;
+          }
+          final = { role: "ai", text: ev.text + note };
+          setMsgs((m) => [...m, final!]);
+          setTyping(false);
+        }
+      };
       for (; ;) {
         const { done, value } = await reader.read();
         if (done) break;
-        reply += decoder.decode(value, { stream: true });
-        const snapshot = reply;
-        const first = !started;
-        started = true;
-        setTyping(false);
-        // First chunk adds the AI bubble; later chunks update it in place.
-        setMsgs((m) => (first ? [...m, { role: "ai", text: snapshot }] : [...m.slice(0, -1), { role: "ai", text: snapshot }]));
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) await handle(line);
       }
-      await finish();
+      await handle(buffer);
+      const saved = final ?? (reply ? { role: "ai" as const, text: reply } : null);
+      spoken = final ? "Done. I made that and saved it. You can see it in the chat." : reply;
+      if (saved) await persist(chatId, [...history, saved]);
     } catch (e) {
       console.error(e);
       const detail = e instanceof Error ? e.message : "";
+      spoken = "Sorry, I couldn't get a response.";
       setMsgs((m) => [...m, { role: "ai", text: `Sorry — I couldn't get a response. ${detail}`.trim() }]);
     } finally {
       setTyping(false);
       void refreshChats();
     }
+    return spoken;
   };
+  const sendRef = useRef(send);
+  sendRef.current = send; // voice callbacks always call the latest send (fresh messages)
 
   const empty = msgs.length === 0 && !typing;
 
-  const composer = (big: boolean) => (
-    <form onSubmit={(e) => { e.preventDefault(); send(text); }} className={`flex w-full items-center gap-2 ${big ? "max-w-xl" : ""}`}>
-      <input
-        autoFocus
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder={big ? "Ask anything about your study materials…" : "Type a message…"}
-        aria-label="Message"
-        className={`min-w-0 flex-1 border-2 border-ink bg-white outline-none focus:shadow-[3px_3px_0_var(--color-indigo)] ${big ? "rounded-2xl px-5 py-4 text-lg shadow-[4px_4px_0_var(--color-ink)]" : "rounded-xl px-4 py-2.5 text-sm"}`}
-      />
-      <button type="submit" disabled={!text.trim() || typing} aria-label="Send" className={`grid cursor-pointer place-items-center rounded-xl border-2 border-ink bg-indigo text-white transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${big ? "size-14 text-xl" : "size-11"}`}><FiSend /></button>
-    </form>
-  );
+  const composer = (big: boolean) => {
+    const btn = `grid shrink-0 cursor-pointer place-items-center rounded-full border-2 border-ink transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${big ? "size-11 text-lg" : "size-9 text-base"}`;
+    return (
+      // One rounded box holds the text field and the mic / voice / send buttons.
+      <form
+        onSubmit={(e) => { e.preventDefault(); send(text); }}
+        className={`flex w-full items-center gap-2 border-2 border-ink bg-white focus-within:shadow-[3px_3px_0_var(--color-indigo)] ${big ? "max-w-xl rounded-2xl py-2 pl-5 pr-2 shadow-[4px_4px_0_var(--color-ink)]" : "rounded-xl py-1.5 pl-4 pr-1.5"}`}
+      >
+        {listening ? (
+          <div role="status" aria-label="Listening" className={`flex min-w-0 flex-1 items-center justify-center gap-1 ${big ? "h-11" : "h-9"}`}>
+            <style>{"@keyframes mic-bar{0%,100%{transform:scaleY(.25)}50%{transform:scaleY(1)}}"}</style>
+            {Array.from({ length: 24 }, (_, i) => (
+              <span key={i} aria-hidden className="h-6 w-1 rounded-full bg-indigo" style={{ animation: `mic-bar ${0.7 + (i % 5) * 0.15}s ease-in-out ${(i % 7) * 0.09}s infinite` }} />
+            ))}
+          </div>
+        ) : (
+          <input
+            autoFocus
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={big ? "Ask anything about your study materials…" : "Type a message…"}
+            aria-label="Message"
+            className={`min-w-0 flex-1 bg-transparent outline-none ${big ? "py-2 text-lg" : "py-1.5 text-sm"}`}
+          />
+        )}
+        {speechOk && (
+          <button type="button" onClick={toggleMic} aria-label={listening ? "Stop voice input" : "Speak your message"} aria-pressed={listening} className={`${btn} ${listening ? "animate-pulse bg-coral" : "bg-white"}`}><FiMic /></button>
+        )}
+        {speechOk && ttsOk && (
+          <button type="button" onClick={startVoice} disabled={typing || listening} aria-label="Talk with the tutor" title="Talk with the tutor" className={`${btn} bg-mint`}><FiHeadphones /></button>
+        )}
+        <button type="submit" disabled={!text.trim() || typing || listening} aria-label="Send" className={`${btn} bg-indigo text-white`}><FiSend /></button>
+      </form>
+    );
+  };
 
   return (
     <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
@@ -184,7 +472,25 @@ export default function TutorPage() {
           </aside>
 
           <Reveal variant="up" delay={100}>
-            <div className="flex h-[60vh] min-h-[420px] flex-col overflow-hidden rounded-3xl border-2 border-ink bg-white shadow-[8px_8px_0_var(--color-ink)]">
+            <div className="relative flex h-[60vh] min-h-[420px] flex-col overflow-hidden rounded-3xl border-2 border-ink bg-white shadow-[8px_8px_0_var(--color-ink)]">
+      {voiceOpen && (
+        <div role="dialog" aria-modal="true" aria-label="Voice conversation" className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-5 bg-ink/95 p-4 text-white">
+          <style>{"@keyframes voice-listen{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}@keyframes voice-speak{0%,100%{transform:scale(1)}25%{transform:scale(1.2)}50%{transform:scale(.95)}75%{transform:scale(1.15)}}@keyframes voice-think{to{transform:rotate(360deg)}}"}</style>
+          <button type="button" onClick={tapCircle} aria-label={voiceState === "speaking" ? "Interrupt and speak" : voiceState} className="relative grid size-40 cursor-pointer place-items-center">
+            <span aria-hidden className={`absolute inset-0 rounded-full border-4 ${voiceState === "thinking" ? "border-dashed border-lemon" : "border-indigo/60"}`} style={{ animation: voiceState === "thinking" ? "voice-think 2s linear infinite" : `${voiceState === "speaking" ? "voice-speak 1.1s" : "voice-listen 2s"} ease-in-out infinite` }} />
+            <span aria-hidden className={`size-28 rounded-full border-2 border-white ${voiceState === "speaking" ? "bg-mint" : voiceState === "thinking" ? "bg-lemon" : "bg-indigo"}`} style={{ animation: voiceState === "thinking" ? undefined : `${voiceState === "speaking" ? "voice-speak 1.1s" : "voice-listen 2s"} ease-in-out infinite` }} />
+          </button>
+          <div className="text-center" role="status">
+            <p className="font-serif text-xl font-black">{voiceState === "listening" ? "Listening…" : voiceState === "thinking" ? "Thinking…" : "Speaking…"}</p>
+            <p className="mt-2 min-h-6 max-w-md text-sm text-white/70">{voiceState === "listening" ? heardNow : voiceState === "speaking" ? "Tap the circle to interrupt" : ""}</p>
+          </div>
+          <button type="button" onClick={toggleHq} aria-pressed={hq} className="cursor-pointer text-xs text-white/70 underline-offset-2 hover:underline">
+            {hq ? "✓ " : ""}Natural voice (free, runs on your device){hq && hqStatus === "loading" ? ` — downloading ${hqPct}%` : ""}{hqStatus === "failed" ? " (couldn't load, using the standard voice)" : ""}
+          </button>
+          <button type="button" onClick={stopVoice} className="cursor-pointer rounded-full border-2 border-white px-5 py-1.5 text-sm font-bold transition hover:bg-white hover:text-ink">End conversation</button>
+        </div>
+      )}
+
               {empty ? (
                 // Empty chat: big centered prompt, like ChatGPT's home screen.
                 <div className="flex flex-1 flex-col items-center justify-center gap-6 overflow-y-auto p-6">
@@ -209,15 +515,18 @@ export default function TutorPage() {
                       </div>
                     ))}
                     {typing && (
-                      <div className="flex gap-1.5 pl-2" aria-label="Tutor is typing">
-                        {[0, 1, 2].map((d) => <span key={d} className="animate-floaty size-2 rounded-full bg-ink/60" style={{ animationDelay: `${d * 150}ms`, animationDuration: "1s" }} />)}
-                      </div>
-                    )}
-                    {!typing && (
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {followUps.map((s) => (
-                          <button key={s} type="button" onClick={() => send(s)} className="cursor-pointer rounded-full border-2 border-ink bg-white px-3.5 py-1.5 text-xs font-bold transition hover:-translate-y-0.5 hover:bg-mint">{s}</button>
+                      <div className="space-y-1.5 pl-2" role="status" aria-label="Tutor is working">
+                        {steps.map((st, i) => (
+                          <p key={i} className={`flex items-center gap-2 font-mono text-xs ${i === steps.length - 1 ? "font-bold text-ink" : "text-ink/50"}`}>
+                            <span aria-hidden>{i === steps.length - 1 ? "●" : "✓"}</span>
+                            <span className={i === steps.length - 1 ? "animate-pulse" : ""}>{st}</span>
+                          </p>
                         ))}
+                        {steps.length === 0 && (
+                          <div className="flex gap-1.5">
+                            {[0, 1, 2].map((d) => <span key={d} className="animate-floaty size-2 rounded-full bg-ink/60" style={{ animationDelay: `${d * 150}ms`, animationDuration: "1s" }} />)}
+                          </div>
+                        )}
                       </div>
                     )}
                     <div ref={end} />
