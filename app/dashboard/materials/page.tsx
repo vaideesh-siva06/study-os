@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useConfirm } from "@/components/ConfirmModal";
 import Link from "next/link";
 import { api, apiError } from "@/lib/api";
 import MaterialRows from "@/components/MaterialRows";
@@ -19,6 +20,7 @@ const templates = [
 const RECENT_LIMIT = 5;
 
 export default function MaterialsPage() {
+  const [ask, confirmModal] = useConfirm();
   const [files, setFiles] = useState<MaterialItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -87,7 +89,7 @@ export default function MaterialsPage() {
   };
 
   const remove = async (id: string) => {
-    if (!confirm("Delete this file?")) return;
+    if (!(await ask("Delete this file?"))) return;
     try {
       await api.delete(`/materials/${id}`);
       setFiles((f) => f.filter((x) => x.id !== id));
@@ -98,6 +100,7 @@ export default function MaterialsPage() {
 
   return (
     <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
+      {confirmModal}
       <div className="mx-auto max-w-5xl space-y-8">
         <PageHeader title="Study Materials" subtitle="Upload or create study materials to get started." />
 

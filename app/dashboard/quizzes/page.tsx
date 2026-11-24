@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useConfirm } from "@/components/ConfirmModal";
 import { FiArrowLeft, FiArrowRight, FiCheckSquare, FiRepeat, FiSend, FiTrash2 } from "react-icons/fi";
 import { api, apiError } from "@/lib/api";
 import { deleteQuiz, listQuizzes, saveAttempt, saveQuiz, type SavedQuiz } from "@/lib/quizzes";
@@ -11,6 +12,7 @@ const tones = ["bg-coral/70", "bg-sky", "bg-lemon", "bg-mint"];
 const LETTERS = "ABCD";
 
 export default function QuizzesPage() {
+  const [ask, confirmModal] = useConfirm();
   const [quizzes, setQuizzes] = useState<SavedQuiz[]>([]);
   const [loading, setLoading] = useState(true);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -58,7 +60,7 @@ export default function QuizzesPage() {
   };
 
   const remove = async (id: string) => {
-    if (!confirm("Delete this quiz?")) return;
+    if (!(await ask("Delete this quiz?"))) return;
     try {
       await deleteQuiz(id);
       setQuizzes((q) => q.filter((x) => x.id !== id));
@@ -92,6 +94,7 @@ export default function QuizzesPage() {
     const q = open.questions[i];
     return (
       <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
+      {confirmModal}
         <div className="mx-auto max-w-3xl space-y-6">
           <button type="button" onClick={() => setOpenId(null)} className="inline-flex cursor-pointer items-center gap-2 font-mono text-xs font-bold uppercase text-indigo hover:underline">
             <FiArrowLeft /> All quizzes

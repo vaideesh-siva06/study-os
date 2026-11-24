@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useConfirm } from "@/components/ConfirmModal";
 import { FiArrowLeft, FiArrowRight, FiFolder, FiFolderPlus, FiLayers, FiRepeat, FiSend, FiTrash2, FiX } from "react-icons/fi";
 import { api, apiError } from "@/lib/api";
 import { createFolder, deleteFolder, deleteSet, listFolders, listSets, moveSet, saveSet, type FlashSet, type Folder } from "@/lib/flashcards";
@@ -10,6 +11,7 @@ import { Reveal } from "../../components/motion";
 const tones = ["bg-coral/70", "bg-sky", "bg-lemon", "bg-mint"];
 
 export default function FlashcardsPage() {
+  const [ask, confirmModal] = useConfirm();
   const [sets, setSets] = useState<FlashSet[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [view, setView] = useState<"all" | "unfiled" | string>("all"); // "all", "unfiled", or a folder id
@@ -33,7 +35,7 @@ export default function FlashcardsPage() {
   }, []);
 
   const remove = async (id: string) => {
-    if (!confirm("Delete this flashcard set?")) return;
+    if (!(await ask("Delete this flashcard set?"))) return;
     try {
       await deleteSet(id);
       setSets((s) => s.filter((x) => x.id !== id));
@@ -57,7 +59,7 @@ export default function FlashcardsPage() {
   };
 
   const removeFolder = async (f: Folder) => {
-    if (!confirm(`Delete the folder "${f.name}"? Its sets are kept and moved to Unfiled.`)) return;
+    if (!(await ask(`Delete the folder "${f.name}"? Its sets are kept and moved to Unfiled.`))) return;
     try {
       await deleteFolder(f.id, sets.filter((s) => s.folderId === f.id).map((s) => s.id));
       setFolders((x) => x.filter((y) => y.id !== f.id));
@@ -131,6 +133,7 @@ export default function FlashcardsPage() {
     const card = open.cards[i];
     return (
       <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
+      {confirmModal}
         <div className="mx-auto max-w-3xl space-y-6">
           <button type="button" onClick={() => setOpenId(null)} className="inline-flex cursor-pointer items-center gap-2 font-mono text-xs font-bold uppercase text-indigo hover:underline">
             <FiArrowLeft /> All flashcard sets

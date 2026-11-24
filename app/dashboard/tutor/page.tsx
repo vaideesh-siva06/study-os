@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useConfirm } from "@/components/ConfirmModal";
 import { FiHeadphones, FiMessageSquare, FiMic, FiPlus, FiSend, FiTrash2 } from "react-icons/fi";
 import { saveSet } from "@/lib/flashcards";
 import { saveQuiz } from "@/lib/quizzes";
@@ -28,6 +29,7 @@ function buildStarters(names: string[]): string[] {
 }
 
 export default function TutorPage() {
+  const [ask, confirmModal] = useConfirm();
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [chatId, setChatId] = useState(() => crypto.randomUUID());
   const [msgs, setMsgs] = useState<Msg[]>([]);
@@ -300,7 +302,7 @@ export default function TutorPage() {
   };
 
   const removeChat = async (id: string) => {
-    if (typing || !confirm("Delete this chat?")) return;
+    if (typing || !(await ask("Delete this chat?"))) return;
     try {
       await deleteChat(id);
       setChats((c) => c.filter((x) => x.id !== id));
@@ -414,7 +416,7 @@ export default function TutorPage() {
       // One rounded box holds the text field and the mic / voice / send buttons.
       <form
         onSubmit={(e) => { e.preventDefault(); send(text); }}
-        className={`flex w-full items-center gap-2 border-2 border-ink bg-white focus-within:shadow-[3px_3px_0_var(--color-indigo)] ${big ? "max-w-xl rounded-2xl py-2 pl-5 pr-2 shadow-[4px_4px_0_var(--color-ink)]" : "rounded-xl py-1.5 pl-4 pr-1.5"}`}
+        className={`flex w-full items-end gap-2 border-2 border-ink bg-white focus-within:shadow-[3px_3px_0_var(--color-indigo)] ${big ? "max-w-xl rounded-2xl py-2 pl-5 pr-2 shadow-[4px_4px_0_var(--color-ink)]" : "rounded-xl py-1.5 pl-4 pr-1.5"}`}
       >
         {listening ? (
           <div role="status" aria-label="Listening" className={`flex min-w-0 flex-1 items-center justify-center gap-1 ${big ? "h-11" : "h-9"}`}>
@@ -424,13 +426,26 @@ export default function TutorPage() {
             ))}
           </div>
         ) : (
-          <input
+          <textarea
             autoFocus
+            rows={1}
+            ref={(el) => { if (el && !text) el.style.height = "auto"; }} // shrink back after sending
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              e.target.style.height = "auto"; // auto-grow with content
+              e.target.style.height = `${e.target.scrollHeight}px`;
+            }}
+            onKeyDown={(e) => {
+              // Enter sends, Shift+Enter inserts a newline (ignore IME composition).
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (text.trim() && !typing) send(text);
+              }
+            }}
             placeholder={big ? "Ask anything about your study materials…" : "Type a message…"}
             aria-label="Message"
-            className={`min-w-0 flex-1 bg-transparent outline-none ${big ? "py-2 text-lg" : "py-1.5 text-sm"}`}
+            className={`max-h-40 min-w-0 flex-1 resize-none bg-transparent outline-none ${big ? "py-2 text-lg" : "py-1.5 text-sm"}`}
           />
         )}
         {speechOk && (
@@ -446,6 +461,7 @@ export default function TutorPage() {
 
   return (
     <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
+      {confirmModal}
       <div className="mx-auto max-w-5xl space-y-6">
         <PageHeader title="AI Tutor" subtitle="Ask anything about your study materials." />
 

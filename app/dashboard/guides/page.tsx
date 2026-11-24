@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useConfirm } from "@/components/ConfirmModal";
 import { FiArrowLeft, FiArrowRight, FiBookOpen, FiEdit3, FiSend, FiTrash2, FiX } from "react-icons/fi";
 import { api, apiError } from "@/lib/api";
 import {
@@ -13,6 +14,7 @@ import { Reveal } from "../../components/motion";
 const tones = ["bg-coral/70", "bg-sky", "bg-lemon", "bg-mint"];
 
 export default function GuidesPage() {
+  const [ask, confirmModal] = useConfirm();
   const [guides, setGuides] = useState<SavedGuide[]>([]);
   const [loading, setLoading] = useState(true);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -31,7 +33,7 @@ export default function GuidesPage() {
   const open = guides.find((g) => g.id === openId) ?? null;
 
   const remove = async (id: string) => {
-    if (!confirm("Delete this study guide?")) return;
+    if (!(await ask("Delete this study guide?"))) return;
     try {
       await deleteGuide(id);
       setGuides((g) => g.filter((x) => x.id !== id));
@@ -65,18 +67,22 @@ export default function GuidesPage() {
   // Guide view
   if (open) {
     return (
-      <GuideReader
-        key={open.id}
-        guide={open}
-        onBack={() => setOpenId(null)}
-        onDelete={() => remove(open.id)}
-      />
+      <>
+        <GuideReader
+          key={open.id}
+          guide={open}
+          onBack={() => setOpenId(null)}
+          onDelete={() => remove(open.id)}
+        />
+        {confirmModal}
+      </>
     );
   }
 
   // List view
   return (
     <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
+      {confirmModal}
       <div className="mx-auto max-w-3xl space-y-6">
         <PageHeader title="Study Guides" subtitle="Open a guide, or ask the agent to write one from your materials." />
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useConfirm } from "@/components/ConfirmModal";
 import Link from "next/link";
 import { FiArrowLeft } from "react-icons/fi";
 import PageHeader from "@/components/PageHeader";
@@ -9,6 +10,7 @@ import { api, apiError } from "@/lib/api";
 import type { MaterialItem } from "@/lib/format";
 
 export default function AllMaterialsPage() {
+  const [ask, confirmModal] = useConfirm();
   const [files, setFiles] = useState<MaterialItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -22,7 +24,7 @@ export default function AllMaterialsPage() {
   }, []);
 
   const remove = async (id: string) => {
-    if (!confirm("Delete this file?")) return;
+    if (!(await ask("Delete this file?"))) return;
     try {
       await api.delete(`/materials/${id}`);
       setFiles((f) => f.filter((x) => x.id !== id));
@@ -33,6 +35,7 @@ export default function AllMaterialsPage() {
 
   return (
     <main className="px-5 pb-28 pt-8 md:px-10 md:pb-12">
+      {confirmModal}
       <div className="mx-auto max-w-5xl space-y-6">
         <Link href="/dashboard/materials" className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase text-indigo hover:underline">
           <FiArrowLeft /> Back to materials
