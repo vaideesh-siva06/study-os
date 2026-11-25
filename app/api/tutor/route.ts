@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getUid } from "@/lib/materials";
+import { searchWeb as runWebSearch, webContext } from "@/lib/websearch";
 import { parseSpec, renderVideo, videoReady } from "@/lib/video";
 import { buildContext, describeImages, FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, formatGuide, formatQuiz, formatSet, orchestrate, runFlashcardAgent, runGuideAgent, runQuizAgent, runVideoAgent, sourcesFromContext, streamGeneralAgent, streamVisionAgent, stripImages, type Msg } from "@/lib/agents";
 
@@ -71,7 +72,7 @@ export async function POST(req: NextRequest) {
 
         const lastText = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
         status("Understanding your request");
-        const { agent: route, searchMaterials, refersToImage } = await orchestrate(messages);
+        const { agent: route, searchMaterials, searchWeb, refersToImage } = await orchestrate(messages);
 
         // Plain questions about an image go to the vision model. A follow-up only goes back to an earlier
         // image when the question actually depends on it; otherwise old images are ignored.
@@ -155,8 +156,15 @@ export async function POST(req: NextRequest) {
 
         // Only search the student's materials when the question could use them.
         const { context, sources } = searchMaterials ? await gather(question) : { context: "", sources: [] as string[] };
+        let webCtx = "";
+        if (searchWeb && process.env.LANGSEARCH_API_KEY) {
+          status("Searching the web");
+          const results = await runWebSearch(lastText, 4, req.signal);
+          webCtx = webContext(results);
+          results.forEach((r) => status(`Reading ${r.title}`));
+        }
         status("Writing the answer");
-        const answer = await streamGeneralAgent(textMessages, context, req.signal, Boolean(voice));
+        const answer = await streamGeneralAgent(textMessages, context + webCtx, req.signal, Boolean(voice));
         let reply = "";
         for await (const chunk of answer) {
           const t = typeof chunk.content === "string" ? chunk.content : "";

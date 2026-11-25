@@ -52,6 +52,12 @@ const routeSchema = z.object({
       "true if answering could benefit from the student's uploaded course materials (subject-matter questions, anything about their notes, lectures or files). " +
         "false for greetings, thanks, small talk, questions about the app or the conversation itself, and general study-planning or advice.",
     ),
+  searchWeb: z
+    .boolean()
+    .describe(
+      "true ONLY when the student needs up-to-date or external information the model can't reliably know: recent events, news, current prices/versions/dates, or when they explicitly ask to search the web / look something up online. " +
+        "false for ordinary course questions, explanations, homework help, small talk and study advice.",
+    ),
   refersToImage: z
     .boolean()
     .describe(
@@ -61,13 +67,13 @@ const routeSchema = z.object({
 });
 
 /** Decides which specialist agent handles the latest message. Falls back to the general agent on any failure. */
-export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; searchMaterials: boolean; refersToImage: boolean }> {
+export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; searchMaterials: boolean; searchWeb: boolean; refersToImage: boolean }> {
   try {
     const router = createModel("router", 0).withStructuredOutput(routeSchema);
     const out = await router.invoke([
       new SystemMessage(
         "You are the orchestrator of a study app. Choose an agent for the student's latest message.\n" +
-          '- "flashcards": the student asks to create, make, generate or build flashcards / a flashcard set / study cards.\n' +
+          '- "flashcards": ONLY when the latest message explicitly asks to create, make, generate or build flashcards / a flashcard set / study cards. Never choose "flashcards" because flashcards might be helpful, or for questions, explanations or summaries: those are "general".\n' +
           '- "quiz": the student asks to create, make, generate or build a practice quiz / practice test / multiple-choice questions.\n' +
           '- "guide": the student asks to create, make, write or generate a study guide / study notes / summary / cheat sheet / outline.\n' +
           '- "video": ONLY when the student explicitly asks for a video or an animation by name (e.g. "make a video explaining this", "can you animate how this works"). Never choose "video" just because a visual or step-by-step explanation would help, and never for plain questions, even about diagrams or images: those are "general".\n' +
@@ -80,10 +86,15 @@ export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; sear
       const last = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
       if (!/\b(videos?|animat\w*|clips?)\b/i.test(last)) out.agent = "general";
     }
+    // Safety net: flashcards are only made when the latest message literally asks for them.
+    if (out.agent === "flashcards") {
+      const last = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
+      if (!/\b(flash\s?cards?|study cards?|cue cards?|index cards?)\b/i.test(last)) out.agent = "general";
+    }
     return out;
   } catch (e) {
     console.error("Orchestrator failed, using general agent:", e);
-    return { agent: "general", searchMaterials: true, refersToImage: true };
+    return { agent: "general", searchMaterials: true, searchWeb: false, refersToImage: true };
   }
 }
 
