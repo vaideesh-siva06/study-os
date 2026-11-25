@@ -7,6 +7,7 @@ import { api, apiError } from "@/lib/api";
 import { createFolder, deleteFolder, deleteSet, listFolders, listSets, moveSet, saveSet, type FlashSet, type Folder } from "@/lib/flashcards";
 import FilePicker from "@/components/FilePicker";
 import PageHeader from "@/components/PageHeader";
+import SpinningStar from "@/components/SpinningStar";
 import { Reveal } from "../../components/motion";
 
 const tones = ["bg-coral/70", "bg-sky", "bg-lemon", "bg-mint"];
@@ -31,6 +32,9 @@ export default function FlashcardsPage() {
       .then(([s, f]) => {
         setSets(s);
         setFolders(f);
+        // Linked from the planner: /dashboard/flashcards?open=<id> opens that set.
+        const id = new URLSearchParams(window.location.search).get("open");
+        if (id && s.some((x) => x.id === id)) setOpenId(id);
       })
       .catch((e) => setError(`Couldn't load your sets: ${e.message}`))
       .finally(() => setLoading(false));
@@ -126,7 +130,7 @@ export default function FlashcardsPage() {
         className="min-w-0 flex-1 bg-transparent px-3 py-2 outline-none placeholder:text-ink/40"
       />
       <button type="submit" disabled={!prompt.trim() || generating} className="flex cursor-pointer items-center gap-2 rounded-xl border-2 border-ink bg-indigo px-4 py-2 font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
-        {generating ? "Generating…" : <>Generate <FiSend aria-hidden /></>}
+        {generating ? <><SpinningStar className="text-lemon" />Generating…</> : <>Generate <FiSend aria-hidden /></>}
       </button>
     </form>
     <FilePicker value={picked} onChange={setPicked} />

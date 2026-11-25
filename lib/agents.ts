@@ -1,6 +1,6 @@
 import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from "@langchain/core/messages";
 import { z } from "zod";
-import { createModel } from "@/lib/ollama";
+import { createModel, REASONING_ROLES, type AgentRole } from "@/lib/ollama";
 import { retrieve } from "@/lib/rag";
 
 export type Msg = { role: "user" | "ai"; text: string; images?: string[] }; // images: data URLs
@@ -9,6 +9,7 @@ export type FlashcardSet = { title: string; cards: Flashcard[] };
 export type QuizQuestion = { question: string; options: string[]; answerIndex: number; explanation: string; source?: string };
 export type Quiz = { title: string; questions: QuizQuestion[] };
 export type StudyGuide = { title: string; content: string; sources: string[] };
+export type Subject = "math" | "science" | "cs" | "humanities" | "general";
 export type Route = "general" | "flashcards" | "quiz" | "guide" | "video";
 
 const toMessages = (msgs: Msg[]): BaseMessage[] =>
@@ -46,6 +47,13 @@ export async function buildContext(uid: string, question: string, k?: number, ma
 // ── Orchestrator ─────────────────────────────────────────────────────────────
 const routeSchema = z.object({
   agent: z.enum(["general", "flashcards", "quiz", "guide", "video"]).describe("Which agent should handle the latest user message"),
+  subject: z
+    .enum(["math", "science", "cs", "humanities", "general"])
+    .describe(
+      'Subject of the latest message, used to pick a specialist tutor: "math" (pure mathematics: algebra, calculus, statistics, proofs, equations with no physical setting), "science" (physics, chemistry, biology, engineering science, including word problems about forces, motion, energy, circuits, reactions, even when they involve numbers and calculations), ' +
+        '"cs" (programming, algorithms, data structures, software), "humanities" (writing, essays, history, literature, languages, social sciences, business), "general" (greetings, thanks, small talk, study advice and study techniques (how flashcards, spaced repetition or note-taking work), questions about the app, anything else or unclear). ' +
+        'Judge by what the latest message is actually about; for a short follow-up ("what about part b?", "why?") use the subject of the conversation so far. A subject word appearing only as an example does not make it that subject.',
+    ),
   searchMaterials: z
     .boolean()
     .describe(
@@ -66,8 +74,31 @@ const routeSchema = z.object({
     ),
 });
 
+const subjectSchema = z.object({ subject: routeSchema.shape.subject });
+
+/** Subject of a piece of text (e.g. what the vision model read off an uploaded image), so the right tutor answers. */
+export async function classifySubject(text: string): Promise<Subject> {
+  try {
+    const out = await createModel("router", 0).withStructuredOutput(subjectSchema).invoke([
+      new SystemMessage(
+        "Classify the subject of a student's question or study material (text read from an uploaded image). Pick exactly one:\n" +
+          '- "math": pure mathematics (algebra, calculus, statistics, proofs, equations with no physical setting).\n' +
+          '- "science": physics, chemistry, biology, including word problems about forces, motion, energy, circuits, reactions, even with numbers and calculations.\n' +
+          '- "cs": programming, code, error messages, algorithms, data structures, software.\n' +
+          '- "humanities": history, literature, writing, essays, languages, social sciences, business, economics.\n' +
+          '- "general": anything else, such as photos, scenery, people, animals, objects, or unclear content. Do not guess a subject when the content is not study material.',
+      ),
+      new HumanMessage(text.slice(0, 3000)),
+    ]);
+    return out.subject;
+  } catch (e) {
+    console.error("Subject classification failed:", e);
+    return "general";
+  }
+}
+
 /** Decides which specialist agent handles the latest message. Falls back to the general agent on any failure. */
-export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; searchMaterials: boolean; searchWeb: boolean; refersToImage: boolean }> {
+export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; subject: Subject; searchMaterials: boolean; searchWeb: boolean; refersToImage: boolean }> {
   try {
     const router = createModel("router", 0).withStructuredOutput(routeSchema);
     const out = await router.invoke([
@@ -77,7 +108,8 @@ export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; sear
           '- "quiz": the student asks to create, make, generate or build a practice quiz / practice test / multiple-choice questions.\n' +
           '- "guide": the student asks to create, make, write or generate a study guide / study notes / summary / cheat sheet / outline.\n' +
           '- "video": ONLY when the student explicitly asks for a video or an animation by name (e.g. "make a video explaining this", "can you animate how this works"). Never choose "video" just because a visual or step-by-step explanation would help, and never for plain questions, even about diagrams or images: those are "general".\n' +
-          '- "general": everything else (explanations, questions, homework help, study plans).',
+          '- "general": everything else (explanations, questions, homework help, study plans).\n' +
+          "Also classify the subject so the right specialist tutor answers.",
       ),
       ...toMessages(stripImages(messages.slice(-4))),
     ]);
@@ -91,22 +123,80 @@ export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; sear
       const last = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
       if (!/\b(flash\s?cards?|study cards?|cue cards?|index cards?)\b/i.test(last)) out.agent = "general";
     }
+    // Safety net: pure small talk never needs a subject specialist.
+    const lastUser = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
+    if (/^\s*(hi|hello|hey|thanks?( you)?|thank you|ok(ay)?|cool|great|got it|bye|good (morning|night))\W*$/i.test(lastUser)) out.subject = "general";
     return out;
   } catch (e) {
     console.error("Orchestrator failed, using general agent:", e);
-    return { agent: "general", searchMaterials: true, searchWeb: false, refersToImage: true };
+    return { agent: "general", subject: "general", searchMaterials: true, searchWeb: false, refersToImage: true };
   }
 }
 
 // ── General agent ────────────────────────────────────────────────────────────
 const GENERAL_PROMPT =
-  "You are StudyOS, a friendly, concise AI tutor helping a college student study. Explain clearly, use examples, and ask a short follow-up question when helpful. Format replies in Markdown: **bold** for key terms, short bullet or numbered lists for steps and points, and no headings unless the answer is long.";
+  "You are StudyOS, a friendly, concise AI tutor helping a college student study. Explain clearly, use examples, and ask a short follow-up question when helpful. Format replies in Markdown: **bold** for key terms, short bullet or numbered lists for steps and points, and no headings unless the answer is long. Always put code, commands and config in fenced Markdown code blocks with a language tag (```python), never inline or as plain text, so the student can copy it.";
 
 const VOICE_PROMPT =
   "\n\nThe student is talking to you by voice and your reply will be read aloud. Answer conversationally in 1-3 short sentences. Use plain spoken language only: no Markdown, lists, symbols, or file citations.";
 
 export async function streamGeneralAgent(messages: Msg[], context: string, signal?: AbortSignal, voice = false) {
-  return createModel("general").stream([new SystemMessage(GENERAL_PROMPT + (voice ? VOICE_PROMPT : "") + context), ...toMessages(messages.slice(-20))], { signal });
+  return createModel("general", 0.4, { think: !voice }).stream([new SystemMessage(GENERAL_PROMPT + (voice ? VOICE_PROMPT : "") + context), ...toMessages(messages.slice(-20))], { signal });
+}
+
+// ── Subject tutors: one specialist per subject area; math and science run on a reasoning model ──
+const SUBJECT_PROMPTS: Record<Exclude<Subject, "general">, string> = {
+  math:
+    "You are StudyOS's math tutor. Work problems out carefully and verify the result. Show the key steps in order, one idea per step, and say why each step works rather than just doing it. " +
+    "Write math in LaTeX: $...$ inline and $$...$$ for displayed equations. If the student's own work has a mistake, point to the exact step. End with the final answer clearly marked.",
+  science:
+    "You are StudyOS's science tutor (physics, chemistry, biology). Start from the underlying principle, then apply it. For calculations: list knowns and unknowns, state the formula, substitute with units, and check the units and that the magnitude is plausible. " +
+    "Write equations in LaTeX ($...$ inline, $$...$$ displayed). Connect the answer to the intuition behind it.",
+  cs:
+    "You are StudyOS's computer science tutor. Explain concepts with small concrete examples and put code in fenced code blocks with a language tag. Walk through how code executes, and discuss time and space complexity when relevant. " +
+    "When debugging, find the actual cause before suggesting a fix.",
+  humanities:
+    "You are StudyOS's humanities and writing tutor. Give well-organized, balanced explanations with specific evidence and context. For essays, comment on thesis, structure and argument, and give concrete suggestions instead of rewriting the whole piece. " +
+    "Distinguish facts from interpretations.",
+};
+
+/** Removes <think>…</think> reasoning from a streamed reply (DeepSeek-R1 style models), including tags split across chunks. */
+export async function* withoutThinking(stream: AsyncIterable<{ content: unknown }>, onThinking?: () => void): AsyncGenerator<string> {
+  let buf = "";
+  let thinking = false;
+  for await (const chunk of stream) {
+    buf += typeof chunk.content === "string" ? chunk.content : "";
+    for (;;) {
+      const tag = thinking ? "</think>" : "<think>";
+      const i = buf.indexOf(tag);
+      if (i >= 0) {
+        if (!thinking && i > 0) yield buf.slice(0, i);
+        buf = buf.slice(i + tag.length);
+        thinking = !thinking;
+        if (thinking) onThinking?.();
+        continue;
+      }
+      // Keep a possible partial tag at the end of the buffer for the next chunk.
+      let keep = 0;
+      for (let n = Math.min(tag.length - 1, buf.length); n > 0; n--) if (tag.startsWith(buf.slice(-n))) { keep = n; break; }
+      if (!thinking && buf.length > keep) yield buf.slice(0, buf.length - keep);
+      buf = buf.slice(buf.length - keep);
+      break;
+    }
+  }
+  if (!thinking && buf) yield buf;
+}
+
+export const subjectModelRole = (subject: Subject): AgentRole | null => (subject === "general" ? null : subject);
+export const isReasoningSubject = (subject: Subject) => REASONING_ROLES.includes(subject as AgentRole);
+
+/** Streams a specialist tutor's answer as plain text (reasoning stripped). Voice mode keeps the fast general model so replies stay quick. */
+export async function streamSubjectAgent(subject: Exclude<Subject, "general">, messages: Msg[], context: string, signal?: AbortSignal, onThinking?: () => void): Promise<AsyncGenerator<string>> {
+  const stream = await createModel(subject, subject === "math" || subject === "science" ? 0.3 : 0.4).stream(
+    [new SystemMessage(GENERAL_PROMPT + "\n\n" + SUBJECT_PROMPTS[subject] + context), ...toMessages(messages.slice(-20))],
+    { signal },
+  );
+  return withoutThinking(stream, onThinking);
 }
 
 // ── Vision agent: questions about images the student uploaded in the chat ──
@@ -189,6 +279,33 @@ export function formatSet(set: FlashcardSet) {
 }
 
 // ── Quiz agent ───────────────────────────────────────────────────────────────
+export const QUIZ_MAX_QUESTIONS = 30;
+const QUIZ_DEFAULT_RANGE = "5-8";
+
+const NUMBER_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30 };
+const NOT_A_COUNT = /^(chapters?|ch|sections?|lectures?|weeks?|units?|parts?|pages?|pg|problems?|questions?|slides?|modules?|lessons?|exercises?|hw|homework|exam|test|quiz|number|no|#)$/i;
+
+/** How many questions the student asked for ("10 questions", "a twelve-question quiz", "quiz of 20"), or null. Capped at QUIZ_MAX_QUESTIONS. */
+export function requestedQuestionCount(request: string): number | null {
+  const num = "(\\d{1,3}|" + Object.keys(NUMBER_WORDS).join("|") + ")";
+  const filler = "(?:(?:multiple[- ]choice|practice|quiz|mcq|short|hard|easy|different|more|extra|new)[- ]+)*";
+  const patterns = [
+    new RegExp(`\\b${num}[- ]+${filler}(?:questions?|qs?|mcqs?)\\b`, "gi"), // "10 questions", "a 10-question quiz", "ten multiple choice questions"
+    new RegExp(`\\b(?:quiz|test)\\s+(?:with|of|containing|that has|having|has)\\s+${num}\\b`, "gi"), // "quiz with 10"
+    new RegExp(`\\b(?:make|give|create|write|generate|build)(?:\\s+me)?(?:\\s+a)?\\s+${num}[- ]+(?:question|q)\\b`, "gi"),
+  ];
+  for (const re of patterns) {
+    for (const m of request.matchAll(re)) {
+      const before = request.slice(0, m.index).trimEnd().split(/\s+/).pop() ?? "";
+      if (NOT_A_COUNT.test(before)) continue; // "chapter 5 questions" is a chapter, not a count
+      const raw = m[1].toLowerCase();
+      const n = /^\d+$/.test(raw) ? Number(raw) : NUMBER_WORDS[raw];
+      if (n >= 1) return Math.min(n, QUIZ_MAX_QUESTIONS);
+    }
+  }
+  return null;
+}
+
 const quizSchema = z.object({
   title: z.string().describe('Short topic name for the quiz, e.g. "Transmission Lines" (NOT a question)'),
   questions: z
@@ -201,8 +318,8 @@ const quizSchema = z.object({
         source: z.string().describe('File name the question came from, or "general knowledge"'),
       }),
     )
-    .min(3)
-    .max(15),
+    .min(1)
+    .max(QUIZ_MAX_QUESTIONS),
 });
 
 const QUIZ_TEMPLATE = `You create practice quizzes from the student's own uploaded materials.
@@ -215,28 +332,49 @@ QUESTION TEMPLATE (every question):
   Source:      the file name the question came from (shown in the excerpts as "(file name)"), or "general knowledge".
 
 RULES:
-- Make 5-8 questions unless the student asks for a number (max 15).
+- QUESTION COUNT: {COUNT_RULE}
 - Build questions from the excerpts below. Only use facts the excerpts support; do not invent details.
 - If the excerpts do not cover the request, write questions from general knowledge and set Source to "general knowledge".
 - Mix recall, understanding and application questions. No duplicate or near-duplicate questions.
 - The quiz title is the topic, not a question.`;
 
+const mapQuestions = (qs: z.infer<typeof quizSchema>["questions"]): QuizQuestion[] =>
+  qs.map((q) => ({
+    question: q.question.trim(),
+    options: q.options.map((o) => o.trim()),
+    answerIndex: q.answerIndex,
+    explanation: q.explanation.trim(),
+    source: (q.source.match(/^.*?\.(pdf|txt|md)\b/i)?.[0] ?? q.source).trim() || undefined,
+  }));
+
 export async function runQuizAgent(request: string, context: string): Promise<Quiz> {
-  const agent = createModel("quiz", 0.3).withStructuredOutput(quizSchema);
-  const out = await agent.invoke([
-    new SystemMessage(QUIZ_TEMPLATE + (context || "\n\n(No relevant excerpts were found in the student's materials.)")),
-    new HumanMessage(`Student request: ${request}`),
-  ]);
-  return {
-    title: out.title.trim() || "Practice Quiz",
-    questions: out.questions.map((q) => ({
-      question: q.question.trim(),
-      options: q.options.map((o) => o.trim()),
-      answerIndex: q.answerIndex,
-      explanation: q.explanation.trim(),
-      source: (q.source.match(/^.*?\.(pdf|txt|md)\b/i)?.[0] ?? q.source).trim() || undefined,
-    })),
-  };
+  // A count the student asked for always wins over the default.
+  const wanted = requestedQuestionCount(request);
+  const countRule = wanted
+    ? `The student asked for exactly ${wanted} question${wanted === 1 ? "" : "s"}. Write exactly ${wanted}: no more, no fewer.`
+    : `Make ${QUIZ_DEFAULT_RANGE} questions.`;
+  const system = QUIZ_TEMPLATE.replace("{COUNT_RULE}", countRule) + (context || "\n\n(No relevant excerpts were found in the student's materials.)");
+  const agent = createModel("quiz", 0.3, { numCtx: wanted && wanted > 12 ? 16384 : 8192, ...(wanted && wanted > 12 ? { maxTokens: 12288 } : {}) }).withStructuredOutput(quizSchema);
+
+  const out = await agent.invoke([new SystemMessage(system), new HumanMessage(`Student request: ${request}`)]);
+  let questions = mapQuestions(out.questions);
+
+  if (wanted) {
+    // Small models miscount: top up once if short, and trim if long.
+    if (questions.length < wanted) {
+      try {
+        const more = await agent.invoke([
+          new SystemMessage(system.replace(countRule, `Write exactly ${wanted - questions.length} NEW questions that do not repeat any of these:\n${questions.map((q) => `- ${q.question}`).join("\n")}`)),
+          new HumanMessage(`Student request: ${request}`),
+        ]);
+        questions = [...questions, ...mapQuestions(more.questions)];
+      } catch (e) {
+        console.error("Quiz top-up failed, returning fewer questions than requested:", e);
+      }
+    }
+    questions = questions.slice(0, wanted);
+  }
+  return { title: out.title.trim() || "Practice Quiz", questions };
 }
 
 /** Plain-text rendering of a quiz for the chat window (answer key at the end). */

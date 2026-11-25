@@ -7,13 +7,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { recordVisit } from "@/lib/streak";
 import { listAttempts, type Attempt } from "@/lib/quizzes";
+import { addDays, dayLabel, eventHref, fmtTime, KIND_LABEL, KIND_TONE, listEvents, summarizePlan, toKey, toMinutes, type PlannerEvent } from "@/lib/planner";
 import { CountUp, Reveal, Stagger } from "../components/motion";
-
-const reviews = [
-  { title: "Linear Algebra – Eigenvalues", when: "Tomorrow · 10:00 AM", tone: "bg-sky" },
-  { title: "Organic Chem – SN1 vs SN2", when: "Tomorrow · 2:30 PM", tone: "bg-mint" },
-  { title: "Statistics – Hypothesis Tests", when: "Thu · 9:00 AM", tone: "bg-lilac" },
-];
 
 function greeting() {
   const h = new Date().getHours();
@@ -108,6 +103,25 @@ export default function DashboardPage() {
     return { accuracy: total ? Math.round((correct / total) * 100) : 0, days: lastWeek(list), quizzesTaken: list.length };
   }, [attempts]);
 
+  // The planner drives "Today's focus" and "Upcoming reviews". `today`/`nowMin` are read on the client only (never while prerendering).
+  const [plan, setPlan] = useState<{ events: PlannerEvent[]; today: string; nowMin: number } | "error" | null>(null); // null = loading
+  useEffect(() => {
+    if (!user) return;
+    const now = new Date();
+    const today = toKey(now);
+    listEvents(addDays(today, -7), addDays(today, 30))
+      .then((events) => setPlan({ events, today, nowMin: now.getHours() * 60 + now.getMinutes() }))
+      .catch((e) => {
+        console.error("Planner unavailable:", e.message);
+        setPlan("error");
+      });
+  }, [user]);
+
+  const { focus, focusState, leftToday, doneToday, overdue, upcoming, nextUp } = useMemo(
+    () => (plan && plan !== "error" ? summarizePlan(plan.events, plan.today, plan.nowMin) : summarizePlan([], "", 0)),
+    [plan],
+  );
+
   // Record today's visit in Firestore and read back the streak.
   useEffect(() => {
     if (!user) return;
@@ -153,15 +167,42 @@ export default function DashboardPage() {
           <Reveal variant="up" delay={100}>
             <section className="relative overflow-hidden rounded-3xl border-2 border-ink bg-lemon p-6 shadow-[8px_8px_0_var(--color-ink)] md:p-8">
               <FiBookOpen aria-hidden className="animate-floaty absolute -bottom-4 right-6 size-40 text-ink/10 md:size-56" />
-              <p className="font-mono text-xs font-bold uppercase tracking-widest">Today&apos;s focus</p>
-              <h2 className="mt-2 font-serif text-3xl font-black md:text-4xl">Calculus – Integrals</h2>
-              <p className="mt-2 flex items-center gap-4 text-sm font-medium text-ink/75">
-                <span className="flex items-center gap-1.5"><FiClock /> 20 min</span>
-                <span className="flex items-center gap-1.5"><FiZap /> 5 topics</span>
-              </p>
-              <button type="button" className="mt-6 inline-flex cursor-pointer items-center gap-2 rounded-xl border-2 border-ink bg-indigo px-5 py-3 font-bold text-white shadow-[4px_4px_0_var(--color-ink)] transition hover:-translate-y-0.5 hover:shadow-[4px_7px_0_var(--color-ink)]">
-                Start studying <FiArrowRight />
-              </button>
+              <p className="font-mono text-xs font-bold uppercase tracking-widest">Today&apos;s focus{focus ? ` · ${focusState === "now" ? "happening now" : focusState === "next" ? "up next" : "not done yet"}` : ""}</p>
+              {plan === null ? (
+                <p className="mt-3 font-mono text-sm text-ink/60" role="status">Loading your plan…</p>
+              ) : plan === "error" ? (
+                <>
+                  <h2 className="mt-2 font-serif text-2xl font-black md:text-3xl">Couldn&apos;t load your plan</h2>
+                  <p className="mt-2 text-sm font-medium text-ink/75">Check your connection and refresh. Your planner is still safe.</p>
+                </>
+              ) : focus ? (
+                <>
+                  <h2 className="mt-2 font-serif text-3xl font-black md:text-4xl">{focus.title}</h2>
+                  <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-medium text-ink/75">
+                    <span className="flex items-center gap-1.5"><FiClock aria-hidden /> {fmtTime(focus.start)} – {fmtTime(focus.end)} · {toMinutes(focus.end) - toMinutes(focus.start)} min</span>
+                    <span className="flex items-center gap-1.5"><FiZap aria-hidden /> {focus.link ? `${KIND_LABEL[focus.link.type]}: ${focus.link.title}` : KIND_LABEL[focus.kind]}</span>
+                  </p>
+                  <p className="mt-1 text-xs font-medium text-ink/60">
+                    {focusState === "late" ? "This session's time has passed and it isn't marked done" : leftToday === 1 ? "Your only session left today" : `${leftToday} sessions left today`}{doneToday ? ` · ${doneToday} done` : ""}
+                    {overdue > 0 && <> · <Link href="/dashboard/planner" className="font-bold text-indigo underline">{overdue} overdue</Link></>}
+                  </p>
+                  <Link href={eventHref(focus)} className="mt-6 inline-flex cursor-pointer items-center gap-2 rounded-xl border-2 border-ink bg-indigo px-5 py-3 font-bold text-white shadow-[4px_4px_0_var(--color-ink)] transition hover:-translate-y-0.5 hover:shadow-[4px_7px_0_var(--color-ink)]">
+                    {focus.link ? "Start studying" : "Open planner"} <FiArrowRight />
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <h2 className="mt-2 font-serif text-3xl font-black md:text-4xl">{doneToday ? "All done for today ✓" : "Nothing planned today"}</h2>
+                  <p className="mt-2 text-sm font-medium text-ink/75">
+                    {doneToday ? `You finished ${doneToday} session${doneToday === 1 ? "" : "s"}. ` : ""}
+                    {nextUp ? `Next up: ${nextUp.title} · ${dayLabel(nextUp.date, plan.today)} ${fmtTime(nextUp.start)}.` : "Nothing else is scheduled yet."}
+                    {overdue > 0 && <> <Link href="/dashboard/planner" className="font-bold text-indigo underline">{overdue} overdue</Link>.</>}
+                  </p>
+                  <Link href="/dashboard/planner" className="mt-6 inline-flex cursor-pointer items-center gap-2 rounded-xl border-2 border-ink bg-indigo px-5 py-3 font-bold text-white shadow-[4px_4px_0_var(--color-ink)] transition hover:-translate-y-0.5 hover:shadow-[4px_7px_0_var(--color-ink)]">
+                    {doneToday ? "Open planner" : "Plan your day"} <FiArrowRight />
+                  </Link>
+                </>
+              )}
             </section>
           </Reveal>
 
@@ -196,20 +237,30 @@ export default function DashboardPage() {
               <section className="h-full rounded-3xl border-2 border-ink bg-white p-6 shadow-[6px_6px_0_var(--color-ink)]">
                 <div className="flex items-center justify-between">
                   <h2 className="font-serif text-xl font-black">Upcoming reviews</h2>
-                  <a href="#" className="flex items-center gap-1 font-mono text-xs font-bold uppercase text-indigo hover:underline">View all <FiArrowRight /></a>
+                  <Link href="/dashboard/planner" className="flex items-center gap-1 font-mono text-xs font-bold uppercase text-indigo hover:underline">View all <FiArrowRight /></Link>
                 </div>
-                <Stagger step={100} start={300} variant="right" className="mt-4 space-y-3">
-                  {reviews.map((r) => (
-                    <div key={r.title} className="flex items-center gap-3 rounded-2xl border-2 border-ink p-3">
-                      <span className={`grid size-10 shrink-0 place-items-center rounded-xl border-2 border-ink ${r.tone}`}><FiBookOpen /></span>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-bold">{r.title}</p>
-                        <p className="font-mono text-[11px] text-ink/55">{r.when}</p>
+                {plan === null ? (
+                  <p className="mt-5 font-mono text-xs text-ink/55">Loading…</p>
+                ) : plan === "error" ? (
+                  <p className="mt-5 rounded-2xl border-2 border-dashed border-ink/40 p-6 text-center text-sm text-ink/60">Couldn&apos;t load your planner.</p>
+                ) : upcoming.length === 0 ? (
+                  <p className="mt-5 rounded-2xl border-2 border-dashed border-ink/40 p-6 text-center text-sm text-ink/60">
+                    Nothing scheduled. <Link href="/dashboard/planner" className="font-bold text-indigo hover:underline">Add a review in the planner</Link>.
+                  </p>
+                ) : (
+                  <Stagger step={100} start={300} variant="right" className="mt-4 space-y-3">
+                    {upcoming.map((r) => (
+                      <div key={r.id} className="flex items-center gap-3 rounded-2xl border-2 border-ink p-3">
+                        <span className={`grid size-10 shrink-0 place-items-center rounded-xl border-2 border-ink ${KIND_TONE[r.kind]}`}><FiBookOpen /></span>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-bold">{r.title}</p>
+                          <p className="font-mono text-[11px] text-ink/55">{dayLabel(r.date, plan.today)} · {fmtTime(r.start)}</p>
+                        </div>
+                        <Link href={eventHref(r)} className="cursor-pointer rounded-lg border-2 border-ink bg-indigo px-3 py-1.5 text-xs font-bold text-white transition hover:-translate-y-0.5">{r.link ? "Review" : "Open"}</Link>
                       </div>
-                      <button type="button" className="cursor-pointer rounded-lg border-2 border-ink bg-indigo px-3 py-1.5 text-xs font-bold text-white transition hover:-translate-y-0.5">Review</button>
-                    </div>
-                  ))}
-                </Stagger>
+                    ))}
+                  </Stagger>
+                )}
               </section>
             </Reveal>
           </div>

@@ -26,9 +26,35 @@ const mapAll = (s: string, table: Record<string, string>) => {
 
 const unwrap = /\\(?:text|textbf|textit|mathrm|mathbf|mathit|mathsf|boldsymbol|operatorname|ce)\{([^{}]*)\}/g;
 
+
+/** Final answers: LaTeX `\boxed{...}` becomes a private-use-delimited span, later turned into an answer box by <Markdown>. */
+const BOX_OPEN = "\uE000";
+const BOX_CLOSE = "\uE001";
+export const BOX_MARK = "\u0001box:"; // prefix of the inline-code marker <Markdown> renders as an answer box
+function boxify(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; ) {
+    const at = s.indexOf("\\boxed", i);
+    if (at < 0) return out + s.slice(i);
+    let j = at + 6;
+    while (s[j] === " ") j++;
+    if (s[j] !== "{") { out += s.slice(i, j); i = j; continue; }
+    let depth = 0, k = j;
+    for (; k < s.length; k++) {
+      if (s[k] === "{") depth++;
+      else if (s[k] === "}" && --depth === 0) break;
+    }
+    if (k >= s.length) { out += s.slice(i, j); i = j; continue; } // unbalanced (still streaming): leave as is
+    out += s.slice(i, at) + BOX_OPEN + s.slice(j + 1, k) + BOX_CLOSE;
+    i = k + 1;
+  }
+  return out;
+}
+const boxToMarker = (s: string) => s.replace(/\uE000([\s\S]*?)\uE001/g, (_, inner) => "`" + BOX_MARK + mathToText(inner).replace(/`/g, "'") + "`");
+
 /** Converts the body of one math expression (no delimiters). */
 export function mathToText(src: string): string {
-  let s = src;
+  let s = boxify(src);
   for (let i = 0; i < 3; i++) s = s.replace(unwrap, "$1");
   for (let i = 0; i < 3; i++) s = s.replace(/\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}/g, (_, a, b) => `${/^[\w.]+$/.test(a) ? a : `(${a})`}/${/^[\w.]+$/.test(b) ? b : `(${b})`}`);
   s = s.replace(/\\sqrt\{([^{}]*)\}/g, (_, a) => (/^[\w.]+$/.test(a) ? `√${a}` : `√(${a})`));
@@ -49,10 +75,17 @@ export function mathToText(src: string): string {
 /** A `$...$` span only counts as math if it contains LaTeX-looking syntax (so "$5 and $10" is left alone). */
 const looksLikeMath = (m: string) => /[\\^_{}]/.test(m);
 
-/** Replaces every math span in a Markdown string with plain Unicode text. */
-export function renderMath(text: string): string {
-  return text
+const convertMath = (text: string) =>
+  boxToMarker(boxify(
+  text
     .replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]/g, (_, a, b) => `\n\n${mathToText((a ?? b).trim())}\n\n`)
     .replace(/\\\(([\s\S]+?)\\\)/g, (_, m) => mathToText(m))
-    .replace(/\$([^$\n]+?)\$/g, (whole, m) => (looksLikeMath(m) ? mathToText(m) : whole));
+    .replace(/\$([^$\n]+?)\$/g, (whole, m) => (looksLikeMath(m) ? mathToText(m) : whole))));
+
+/** Fenced code (including one still streaming in, with no closing fence yet) and inline code: never touched. */
+const CODE = /(^[ \t]*(?:```|~~~)[\s\S]*?(?:^[ \t]*(?:```|~~~)[^\n]*$|(?![\s\S]))|`[^`\n]+`)/m;
+
+/** Replaces every math span in a Markdown string with plain Unicode text, leaving code untouched. */
+export function renderMath(text: string): string {
+  return text.split(CODE).map((part, i) => (i % 2 ? part : convertMath(part))).join("");
 }

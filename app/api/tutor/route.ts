@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getUid } from "@/lib/materials";
 import { searchWeb as runWebSearch, webContext } from "@/lib/websearch";
 import { parseSpec, renderVideo, videoReady } from "@/lib/video";
-import { buildContext, describeImages, FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, formatGuide, formatQuiz, formatSet, orchestrate, runFlashcardAgent, runGuideAgent, runQuizAgent, runVideoAgent, sourcesFromContext, streamGeneralAgent, streamVisionAgent, stripImages, type Msg } from "@/lib/agents";
+import { buildContext, classifySubject, describeImages, FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, formatGuide, formatQuiz, formatSet, orchestrate, runFlashcardAgent, runGuideAgent, runQuizAgent, runVideoAgent, sourcesFromContext, streamGeneralAgent, streamSubjectAgent, isReasoningSubject, streamVisionAgent, stripImages, type Msg } from "@/lib/agents";
 
 /**
  * Responds with newline-delimited JSON events so the browser can show progress:
@@ -72,25 +72,35 @@ export async function POST(req: NextRequest) {
 
         const lastText = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
         status("Understanding your request");
-        const { agent: route, searchMaterials, searchWeb, refersToImage } = await orchestrate(messages);
+        const { agent: route, subject: routedSubject, searchMaterials, searchWeb, refersToImage } = await orchestrate(messages);
 
-        // Plain questions about an image go to the vision model. A follow-up only goes back to an earlier
-        // image when the question actually depends on it; otherwise old images are ignored.
-        if (route === "general" && (newImage || (hasImages && refersToImage))) {
-          await askVision();
-          return;
+        let subject = routedSubject;
+
+        // An image is only relevant to a new image message, or to a follow-up that actually depends on an earlier one.
+        const usesImage = newImage || (hasImages && refersToImage);
+
+        // The router can't see images, so read the image first: its text feeds whichever agent answers
+        // (subject tutor, video, flashcards, quiz, guide), and for a plain question it reveals the subject.
+        let question = lastText;
+        let described = false;
+        if (usesImage) {
+          const imageMsg = newImage ? lastMsg : [...messages].reverse().find((m) => m.images?.length);
+          if (imageMsg) {
+            status(newImage ? "Reading your image" : "Looking back at your image");
+            const description = await describeImages(imageMsg, req.signal);
+            if (description) {
+              described = true;
+              question = `${lastText}\n\n[The student attached an image. Its contents:\n${description}]`.trim();
+              textMessages = [...textMessages.slice(0, -1), { role: "user", text: question }];
+              if (route === "general" && subject === "general") subject = await classifySubject(`${lastText}\n${description}`);
+            }
+          }
         }
 
-        // A specialist (video, flashcards, quiz, guide) was asked for on a new image: the vision model
-        // transcribes the image first and the specialist works from that text.
-        let question = lastText;
-        if (newImage) {
-          status("Reading your image");
-          const description = await describeImages(lastMsg, req.signal);
-          if (description) {
-            question = `${lastText}\n\n[The student attached an image. Its contents:\n${description}]`.trim();
-            textMessages = [...textMessages.slice(0, -1), { role: "user", text: question }];
-          }
+        // An image question with no specific subject (or one we couldn't transcribe) is answered by the vision model itself.
+        if (route === "general" && usesImage && (subject === "general" || !described)) {
+          await askVision();
+          return;
         }
 
         if (route === "video") {
@@ -163,14 +173,41 @@ export async function POST(req: NextRequest) {
           webCtx = webContext(results);
           results.forEach((r) => status(`Reading ${r.title}`));
         }
-        status("Writing the answer");
-        const answer = await streamGeneralAgent(textMessages, context + webCtx, req.signal, Boolean(voice));
+        // Subject specialists (math/science on a reasoning model). Voice keeps the fast general model.
         let reply = "";
-        for await (const chunk of answer) {
-          const t = typeof chunk.content === "string" ? chunk.content : "";
-          if (t) {
-            reply += t;
-            send({ type: "delta", text: t });
+        let streamed = false;
+        if (subject !== "general" && !voice) {
+          try {
+            status(isReasoningSubject(subject) ? `Working through it with the ${subject} tutor` : `Writing the answer with the ${subject} tutor`);
+            let announced = false;
+            const answer = await streamSubjectAgent(subject, textMessages, context + webCtx, req.signal, () => {
+              if (!announced) status("Thinking it through step by step");
+              announced = true;
+            });
+            for await (const t of answer) {
+              streamed = true;
+              reply += t;
+              send({ type: "delta", text: t });
+            }
+          } catch (e) {
+            if (req.signal.aborted || streamed) throw e;
+            console.error(`${subject} tutor failed, falling back to general agent:`, e);
+          }
+        }
+        if (!streamed) {
+          status("Writing the answer");
+          const answer = await streamGeneralAgent(textMessages, context + webCtx, req.signal, Boolean(voice));
+          let thinkingShown = false;
+          for await (const chunk of answer) {
+            if (!thinkingShown && !reply && chunk.additional_kwargs?.reasoning_content) {
+              thinkingShown = true;
+              status("Thinking it through");
+            }
+            const t = typeof chunk.content === "string" ? chunk.content : "";
+            if (t) {
+              reply += t;
+              send({ type: "delta", text: t });
+            }
           }
         }
         // List a source only if the answer actually refers to it.

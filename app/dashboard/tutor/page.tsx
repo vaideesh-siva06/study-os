@@ -9,6 +9,7 @@ import { saveGuide } from "@/lib/guides";
 import { deleteChat, listChats, loadChat, saveChat, type ChatSummary } from "@/lib/chats";
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
+import SpinningStar from "@/components/SpinningStar";
 import Markdown from "@/components/Markdown";
 import { Reveal } from "../../components/motion";
 import { useAuth } from "@/context/AuthContext";
@@ -620,7 +621,11 @@ export default function TutorPage() {
                       <div className="space-y-1.5 pl-2" role="status" aria-label="Tutor is working">
                         {steps.map((st, i) => (
                           <p key={i} className={`flex items-center gap-2 font-mono text-xs ${i === steps.length - 1 ? "font-bold text-ink" : "text-ink/50"}`}>
-                            <span aria-hidden>{i === steps.length - 1 ? "●" : "✓"}</span>
+                            {i === steps.length - 1 && /^(Creating flashcards|Writing a practice quiz|Writing a study guide)$/.test(st) ? (
+                              <SpinningStar className="size-3.5 text-indigo" />
+                            ) : (
+                              <span aria-hidden>{i === steps.length - 1 ? "●" : "✓"}</span>
+                            )}
                             <span className={i === steps.length - 1 ? "animate-pulse" : ""}>{st}</span>
                           </p>
                         ))}
