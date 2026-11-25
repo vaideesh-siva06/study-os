@@ -2,12 +2,12 @@
 
 import Link from "next/link";
 import { FaFire } from "react-icons/fa";
-import { FiArrowRight, FiBookOpen, FiClock, FiZap } from "react-icons/fi";
+import { FiArrowRight, FiBookOpen, FiCheck, FiClock, FiZap } from "react-icons/fi";
 import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { recordVisit } from "@/lib/streak";
 import { listAttempts, type Attempt } from "@/lib/quizzes";
-import { addDays, dayLabel, eventHref, fmtTime, KIND_LABEL, KIND_TONE, listEvents, summarizePlan, toKey, toMinutes, type PlannerEvent } from "@/lib/planner";
+import { addDays, dayLabel, eventHref, fmtTime, KIND_LABEL, KIND_TONE, listEvents, setEventDone, summarizePlan, toKey, toMinutes, type PlannerEvent } from "@/lib/planner";
 import { CountUp, Reveal, Stagger } from "../components/motion";
 
 function greeting() {
@@ -117,10 +117,28 @@ export default function DashboardPage() {
       });
   }, [user]);
 
+  const [completing, setCompleting] = useState(false);
+  const [completeError, setCompleteError] = useState("");
+
   const { focus, focusState, leftToday, doneToday, overdue, upcoming, nextUp } = useMemo(
     () => (plan && plan !== "error" ? summarizePlan(plan.events, plan.today, plan.nowMin) : summarizePlan([], "", 0)),
     [plan],
   );
+
+  /** Marks the focus session done: saved to the planner, and the card moves on to the next session. */
+  const completeFocus = async () => {
+    if (!focus || completing) return;
+    setCompleting(true);
+    setCompleteError("");
+    try {
+      await setEventDone(focus.id, true);
+      setPlan((p) => (p && p !== "error" ? { ...p, events: p.events.map((e) => (e.id === focus.id ? { ...e, done: true } : e)) } : p));
+    } catch (e) {
+      setCompleteError(`Couldn't mark it done: ${(e as Error).message}`);
+    } finally {
+      setCompleting(false);
+    }
+  };
 
   // Record today's visit in Firestore and read back the streak.
   useEffect(() => {
@@ -186,9 +204,15 @@ export default function DashboardPage() {
                     {focusState === "late" ? "This session's time has passed and it isn't marked done" : leftToday === 1 ? "Your only session left today" : `${leftToday} sessions left today`}{doneToday ? ` · ${doneToday} done` : ""}
                     {overdue > 0 && <> · <Link href="/dashboard/planner" className="font-bold text-indigo underline">{overdue} overdue</Link></>}
                   </p>
-                  <Link href={eventHref(focus)} className="mt-6 inline-flex cursor-pointer items-center gap-2 rounded-xl border-2 border-ink bg-indigo px-5 py-3 font-bold text-white shadow-[4px_4px_0_var(--color-ink)] transition hover:-translate-y-0.5 hover:shadow-[4px_7px_0_var(--color-ink)]">
-                    {focus.link ? "Start studying" : "Open planner"} <FiArrowRight />
-                  </Link>
+                  <div className="mt-6 flex flex-wrap items-center gap-3">
+                    <Link href={eventHref(focus)} className="inline-flex cursor-pointer items-center gap-2 rounded-xl border-2 border-ink bg-indigo px-5 py-3 font-bold text-white shadow-[4px_4px_0_var(--color-ink)] transition hover:-translate-y-0.5 hover:shadow-[4px_7px_0_var(--color-ink)]">
+                      {focus.link ? "Start studying" : "Open planner"} <FiArrowRight />
+                    </Link>
+                    <button type="button" onClick={completeFocus} disabled={completing} className="inline-flex cursor-pointer items-center gap-2 rounded-xl border-2 border-ink bg-white px-5 py-3 font-bold shadow-[4px_4px_0_var(--color-ink)] transition hover:-translate-y-0.5 hover:bg-mint disabled:cursor-wait disabled:opacity-60">
+                      <FiCheck aria-hidden /> {completing ? "Saving…" : "Mark done"}
+                    </button>
+                  </div>
+                  {completeError && <p role="alert" className="mt-3 rounded-lg border-2 border-ink bg-coral/30 px-3 py-2 text-sm font-bold">{completeError}</p>}
                 </>
               ) : (
                 <>
