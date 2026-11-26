@@ -40,5 +40,6 @@ export function createModel(role: AgentRole, temperature = 0.4, opts: { maxToken
   // Thinking models reason before answering (slow to the first word). The router and the structured-output agents
   // only need speed and valid JSON, so they run with thinking off; everything else uses the model's default.
   const think = opts.think ?? (["router", "flashcards", "quiz", "guide"].includes(role) ? false : undefined);
+  console.log(`[model] role=${role} model=${model} (Ollama)${think === undefined ? "" : ` think=${think}`}`);
   return new ChatOllama({ ...(think === undefined ? {} : { think }), model, baseUrl: process.env.OLLAMA_BASE_URL || "http://localhost:11434", temperature, numCtx: opts.numCtx ?? (REASONING_ROLES.includes(role) ? 12288 : 8192), ...(opts.maxTokens ? { numPredict: opts.maxTokens } : {}) });
 }

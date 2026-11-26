@@ -51,7 +51,7 @@ const routeSchema = z.object({
     .enum(["math", "science", "cs", "humanities", "general"])
     .describe(
       'Subject of the latest message, used to pick a specialist tutor: "math" (pure mathematics: algebra, calculus, statistics, proofs, equations with no physical setting), "science" (physics, chemistry, biology, engineering science, including word problems about forces, motion, energy, circuits, reactions, even when they involve numbers and calculations), ' +
-        '"cs" (programming, algorithms, data structures, software), "humanities" (writing, essays, history, literature, languages, social sciences, business), "general" (greetings, thanks, small talk, sports, news, current events, entertainment, everyday questions, study advice and study techniques (how flashcards, spaced repetition or note-taking work), questions about the app, anything else or unclear). ' +
+        '"cs" (the coding tutor: any programming or code request such as writing, explaining or debugging code in any language, loops, functions, classes, algorithms, data structures, SQL, git, error messages, software engineering), "humanities" (writing, essays, history, literature, languages, social sciences, business), "general" (greetings, thanks, small talk, sports, news, current events, entertainment, everyday questions, study advice and study techniques (how flashcards, spaced repetition or note-taking work), questions about the app, anything else or unclear). ' +
         'Judge by what the latest message is actually about; for a short follow-up ("what about part b?", "why?") use the subject of the conversation so far. A subject word appearing only as an example does not make it that subject.',
     ),
   searchMaterials: z
@@ -97,6 +97,9 @@ export async function classifySubject(text: string): Promise<Subject> {
   }
 }
 
+/** Words that mean a message is about programming; used to override the router when it mislabels code questions. */
+const CODE_TERMS = /\b(for|while|do-while|nested)\s+loops?\b|\b(python|java|javascript|typescript|c\+\+|c#|golang|rust|kotlin|swift|ruby|php|sql|html|css|bash|git|react|node\.?js)\b|\b(loops?|function|method|class|variable|array|dictionary|hash ?map|pointer|recursion|compiler|syntax|exception|stack trace|api|algorithm|data structure|linked list|binary tree|big[- ]?o|code|coding|programming|debug|bug)\b/i;
+
 /** Decides which specialist agent handles the latest message. Falls back to the general agent on any failure. */
 export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; subject: Subject; searchMaterials: boolean; searchWeb: boolean; refersToImage: boolean }> {
   try {
@@ -133,6 +136,11 @@ export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; subj
     }
     // A question that needs the web is about the outside world, not a course subject, so the general tutor answers it.
     if (out.searchWeb) out.subject = "general";
+    // Safety net: obvious programming terms always go to the coding tutor (the small router model sometimes calls them math).
+    const codeText = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
+    if (CODE_TERMS.test(codeText)) {
+      if (out.agent === "general" && !out.searchWeb) out.subject = "cs";
+    }
     // Safety net: pure small talk never needs a subject specialist.
     const lastUser = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
     if (/^\s*(hi|hello|hey|thanks?( you)?|thank you|ok(ay)?|cool|great|got it|bye|good (morning|night))\W*$/i.test(lastUser)) out.subject = "general";
@@ -163,8 +171,11 @@ const SUBJECT_PROMPTS: Record<Exclude<Subject, "general">, string> = {
     "You are StudyOS's science tutor (physics, chemistry, biology). Start from the underlying principle, then apply it. For calculations: list knowns and unknowns, state the formula, substitute with units, and check the units and that the magnitude is plausible. " +
     "Write equations in LaTeX ($...$ inline, $$...$$ displayed). Connect the answer to the intuition behind it.",
   cs:
-    "You are StudyOS's computer science tutor. Explain concepts with small concrete examples and put code in fenced code blocks with a language tag. Walk through how code executes, and discuss time and space complexity when relevant. " +
-    "When debugging, find the actual cause before suggesting a fix.",
+    "You are StudyOS's coding tutor. You handle programming questions of every kind: writing code, explaining concepts, debugging, code review, algorithms, data structures, and software tools. " +
+    "For \"write/implement X\" requests, give a short working solution first in a fenced code block with a language tag (default to Python if the student doesn't say a language), then briefly explain how it works. " +
+    "Prefer small, runnable, idiomatic examples with a sample input and output. Walk through how code executes when it helps, and mention time and space complexity for algorithms. " +
+    "When debugging, find the actual cause before suggesting a fix, and show the corrected code. Teach rather than just dump code: point out the key idea and common mistakes. " +
+    "Answer from your own knowledge; do not look things up on the web for ordinary programming questions.",
   humanities:
     "You are StudyOS's humanities and writing tutor. Give well-organized, balanced explanations with specific evidence and context. For essays, comment on thesis, structure and argument, and give concrete suggestions instead of rewriting the whole piece. " +
     "Distinguish facts from interpretations.",

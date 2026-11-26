@@ -74,6 +74,7 @@ export async function POST(req: NextRequest) {
         status("Understanding your request");
         const { agent: route, subject: routedSubject, searchMaterials, searchWeb, refersToImage } = await orchestrate(messages);
 
+        console.log(`[tutor] routed: agent=${route} subject=${routedSubject} searchMaterials=${searchMaterials} searchWeb=${searchWeb} refersToImage=${refersToImage}`);
         let subject = routedSubject;
 
         // An image is only relevant to a new image message, or to a follow-up that actually depends on an earlier one.
@@ -178,7 +179,7 @@ export async function POST(req: NextRequest) {
         let streamed = false;
         if (subject !== "general" && !voice) {
           try {
-            status(isReasoningSubject(subject) ? `Working through it with the ${subject} tutor` : `Writing the answer with the ${subject} tutor`);
+            status(isReasoningSubject(subject) ? `Working through it with the ${subject} tutor` : `Writing the answer with the ${subject === "cs" ? "coding" : subject} tutor`);
             let announced = false;
             const answer = await streamSubjectAgent(subject, textMessages, context + webCtx, req.signal, () => {
               if (!announced) status("Thinking it through step by step");

@@ -1,5 +1,6 @@
 "use client";
 
+import { tryOnDevice, warmUpOnDevice } from "@/lib/ondevice";
 import { useEffect, useRef, useState } from "react";
 import { useConfirm } from "@/components/ConfirmModal";
 import { FiHeadphones, FiImage, FiMessageSquare, FiMic, FiPlus, FiSend, FiSquare, FiTrash2, FiX } from "react-icons/fi";
@@ -52,6 +53,7 @@ export default function TutorPage() {
   const [chatId, setChatId] = useState(() => crypto.randomUUID());
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState("");
+  const [dragOver, setDragOver] = useState(false);
   const [pending, setPending] = useState<string[]>([]); // images attached to the next message
   const fileInput = useRef<HTMLInputElement>(null);
   const [typing, setTyping] = useState(false);
@@ -368,12 +370,13 @@ export default function TutorPage() {
     let spoken = ""; // what voice mode reads aloud
     let partial = ""; // reply text received so far (kept if the student stops generation)
     try {
-      const res = await fetch("/api/tutor", {
+      // Gemini Nano (on-device, via Firebase AI Logic) answers plain chat first; everything else, or any failure, goes to the Ollama server.
+      const res = (await tryOnDevice(history, voice, abort.signal)) ?? (await fetch("/api/tutor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages: history, voice }),
         signal: abort.signal,
-      });
+      }));
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => null);
         throw new Error(err?.error || "Request failed");
@@ -479,7 +482,16 @@ export default function TutorPage() {
       {/* One rounded box holds the text field and the image / mic / voice / send buttons. */}
       <form
         onSubmit={(e) => { e.preventDefault(); send(text); }}
-        className={`flex w-full items-end gap-2 border-2 border-ink bg-white focus-within:shadow-[3px_3px_0_var(--color-indigo)] ${big ? "rounded-2xl py-2 pl-3 pr-2 shadow-[4px_4px_0_var(--color-ink)]" : "rounded-xl py-1.5 pl-2 pr-1.5"}`}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes("Files") && !busy) { e.preventDefault(); setDragOver(true); } }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false); }}
+        onDrop={(e) => {
+          setDragOver(false);
+          const files = Array.from(e.dataTransfer.files);
+          if (busy || !files.some((f) => f.type.startsWith("image/"))) return;
+          e.preventDefault();
+          void addImages(files);
+        }}
+        className={`flex w-full items-end gap-2 border-2 ${dragOver ? "border-dashed border-indigo bg-lemon/40" : "border-ink bg-white"} focus-within:shadow-[3px_3px_0_var(--color-indigo)] ${big ? "rounded-2xl py-2 pl-3 pr-2 shadow-[4px_4px_0_var(--color-ink)]" : "rounded-xl py-1.5 pl-2 pr-1.5"}`}
       >
         <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         <button type="button" onClick={() => fileInput.current?.click()} disabled={busy || pending.length >= MAX_IMAGES} aria-label="Attach an image" title="Attach an image" className={`${btn} bg-white`}><FiImage /></button>
@@ -498,6 +510,7 @@ export default function TutorPage() {
             value={text}
             onChange={(e) => {
               setText(e.target.value);
+              warmUpOnDevice(); // typing is a user gesture, which Chrome requires before it may download the on-device model
               e.target.style.height = "auto"; // auto-grow with content
               e.target.style.height = `${e.target.scrollHeight}px`;
             }}
