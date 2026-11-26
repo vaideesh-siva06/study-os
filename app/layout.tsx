@@ -21,7 +21,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "StudyOS — The AI study partner that gets you through finals",
+  title: { default: "StudyOS", template: "%s | StudyOS" },
   description: "Your personalized AI learning assistant.",
 };
 

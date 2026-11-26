@@ -18,6 +18,9 @@ service cloud.firestore {
     match /users/{uid}/studyGuides/{guideId}/annotations/{annotationId} {
       allow read, write: if request.auth != null && request.auth.uid == uid;
     }
+    match /users/{uid}/guideFolders/{folderId} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
     match /users/{uid}/studyGuides/{guideId} {
       allow read, write: if request.auth != null && request.auth.uid == uid;
     }

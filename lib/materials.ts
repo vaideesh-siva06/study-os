@@ -78,6 +78,15 @@ export async function saveMaterial(ownerId: string, file: File, index?: (m: Mate
   return material;
 }
 
+export async function renameMaterial(ownerId: string, id: string, name: string) {
+  const all = await readIndex();
+  const m = all.find((x) => x.id === id && x.ownerId === ownerId);
+  if (!m) return null;
+  m.name = name;
+  await writeIndex(all);
+  return m;
+}
+
 export async function readMaterialFile(m: Material) {
   return fs.readFile(path.join(DIR, m.storedAs));
 }

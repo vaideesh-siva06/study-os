@@ -88,6 +88,15 @@ export default function MaterialsPage() {
     fromDrop(e.dataTransfer).then(upload).catch(() => setError("Couldn't read the dropped items."));
   };
 
+  const rename = async (id: string, name: string) => {
+    try {
+      const { data } = await api.patch(`/materials/${id}`, { name });
+      setFiles((f) => f.map((x) => (x.id === id ? { ...x, name: data.material.name } : x)));
+    } catch (e) {
+      setError(apiError(e, "Rename failed"));
+    }
+  };
+
   const remove = async (id: string) => {
     if (!(await ask("Delete this file?"))) return;
     try {
@@ -155,7 +164,7 @@ export default function MaterialsPage() {
           ) : files.length === 0 ? (
             <p className="mt-4 rounded-2xl border-2 border-dashed border-ink/40 p-6 text-center text-ink/60">No materials yet — upload a file to get started.</p>
           ) : (
-            <div className="mt-4"><MaterialRows files={files.slice(0, RECENT_LIMIT)} onDelete={remove} /></div>
+            <div className="mt-4"><MaterialRows files={files.slice(0, RECENT_LIMIT)} onDelete={remove} onRename={rename} /></div>
           )}
         </section>
       </div>

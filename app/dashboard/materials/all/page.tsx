@@ -23,6 +23,15 @@ export default function AllMaterialsPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const rename = async (id: string, name: string) => {
+    try {
+      const { data } = await api.patch(`/materials/${id}`, { name });
+      setFiles((f) => f.map((x) => (x.id === id ? { ...x, name: data.material.name } : x)));
+    } catch (e) {
+      setError(apiError(e, "Rename failed"));
+    }
+  };
+
   const remove = async (id: string) => {
     if (!(await ask("Delete this file?"))) return;
     try {
@@ -45,7 +54,7 @@ export default function AllMaterialsPage() {
         {!loading && files.length === 0 ? (
           <p className="rounded-2xl border-2 border-dashed border-ink/40 p-6 text-center text-ink/60">No materials yet.</p>
         ) : (
-          <MaterialRows files={files} onDelete={remove} />
+          <MaterialRows files={files} onDelete={remove} onRename={rename} />
         )}
       </div>
     </main>

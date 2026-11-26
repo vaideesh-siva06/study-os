@@ -51,7 +51,7 @@ const routeSchema = z.object({
     .enum(["math", "science", "cs", "humanities", "general"])
     .describe(
       'Subject of the latest message, used to pick a specialist tutor: "math" (pure mathematics: algebra, calculus, statistics, proofs, equations with no physical setting), "science" (physics, chemistry, biology, engineering science, including word problems about forces, motion, energy, circuits, reactions, even when they involve numbers and calculations), ' +
-        '"cs" (programming, algorithms, data structures, software), "humanities" (writing, essays, history, literature, languages, social sciences, business), "general" (greetings, thanks, small talk, study advice and study techniques (how flashcards, spaced repetition or note-taking work), questions about the app, anything else or unclear). ' +
+        '"cs" (programming, algorithms, data structures, software), "humanities" (writing, essays, history, literature, languages, social sciences, business), "general" (greetings, thanks, small talk, sports, news, current events, entertainment, everyday questions, study advice and study techniques (how flashcards, spaced repetition or note-taking work), questions about the app, anything else or unclear). ' +
         'Judge by what the latest message is actually about; for a short follow-up ("what about part b?", "why?") use the subject of the conversation so far. A subject word appearing only as an example does not make it that subject.',
     ),
   searchMaterials: z
@@ -63,8 +63,8 @@ const routeSchema = z.object({
   searchWeb: z
     .boolean()
     .describe(
-      "true ONLY when the student needs up-to-date or external information the model can't reliably know: recent events, news, current prices/versions/dates, or when they explicitly ask to search the web / look something up online. " +
-        "false for ordinary course questions, explanations, homework help, small talk and study advice.",
+      "true ONLY when the student explicitly asks to search the web / look something up online, or needs up-to-date information the model can't reliably know: recent events, news, current prices/versions/dates, or when they explicitly ask to search the web / look something up online. " +
+        "false for ordinary course questions, explanations, homework help, writing or explaining code (e.g. \"write a for loop\"), programming concepts, small talk and study advice.",
     ),
   refersToImage: z
     .boolean()
@@ -123,6 +123,16 @@ export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; subj
       const last = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
       if (!/\b(flash\s?cards?|study cards?|cue cards?|index cards?)\b/i.test(last)) out.agent = "general";
     }
+    // Safety net: the web is only searched when the latest message explicitly asks for it or is clearly about current events/prices.
+    // Programming, explanations and homework help never trigger it on the router's say-so alone.
+    if (out.searchWeb) {
+      const last = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
+      const explicit = /\b(search|google|look\s?up|browse|find|check)\b[^.?!]*\b(the web|web|online|internet|google)\b|\bon the (web|internet)\b|\bonline\b|\bgoogle (it|this|that)\b/i;
+      const current = /\b(latest|news|today'?s|right now|this (week|month|year)|price of|stock price|weather|release date|who (won|is winning)|yesterday|last night|tonight|scores?|results? (of|from)|standings|202[5-9])\b/i;
+      if (!explicit.test(last) && !current.test(last)) out.searchWeb = false;
+    }
+    // A question that needs the web is about the outside world, not a course subject, so the general tutor answers it.
+    if (out.searchWeb) out.subject = "general";
     // Safety net: pure small talk never needs a subject specialist.
     const lastUser = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
     if (/^\s*(hi|hello|hey|thanks?( you)?|thank you|ok(ay)?|cool|great|got it|bye|good (morning|night))\W*$/i.test(lastUser)) out.subject = "general";
@@ -193,7 +203,7 @@ export const isReasoningSubject = (subject: Subject) => REASONING_ROLES.includes
 /** Streams a specialist tutor's answer as plain text (reasoning stripped). Voice mode keeps the fast general model so replies stay quick. */
 export async function streamSubjectAgent(subject: Exclude<Subject, "general">, messages: Msg[], context: string, signal?: AbortSignal, onThinking?: () => void): Promise<AsyncGenerator<string>> {
   const stream = await createModel(subject, subject === "math" || subject === "science" ? 0.3 : 0.4).stream(
-    [new SystemMessage(GENERAL_PROMPT + "\n\n" + SUBJECT_PROMPTS[subject] + context), ...toMessages(messages.slice(-20))],
+    [new SystemMessage(GENERAL_PROMPT + "\n\n" + SUBJECT_PROMPTS[subject] + "\n\nYou are a specialist, not a restriction: if the student asks something outside your subject, still answer it helpfully (using any web results provided) and never refuse or say you only cover your subject." + context), ...toMessages(messages.slice(-20))],
     { signal },
   );
   return withoutThinking(stream, onThinking);

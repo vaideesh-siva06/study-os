@@ -1,4 +1,4 @@
-import { addDoc, collection, deleteDoc, doc, getDocs, orderBy, query, serverTimestamp, updateDoc, writeBatch } from "firebase/firestore";
+import { addDoc, collection, deleteDoc, deleteField, doc, getDocs, orderBy, query, serverTimestamp, updateDoc, writeBatch } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
 
 /**
@@ -6,7 +6,8 @@ import { auth, db } from "@/lib/firebase";
  * The user's highlights + notes live in users/{uid}/studyGuides/{guideId}/annotations/{id}.
  */
 export type GuideData = { title: string; content: string; sources: string[] };
-export type SavedGuide = GuideData & { id: string };
+export type SavedGuide = GuideData & { id: string; folderId?: string };
+export type GuideFolder = { id: string; name: string };
 
 /** A highlighted range of one block of the guide (see parseGuide), with an optional note. */
 export type Annotation = { id: string; block: number; start: number; end: number; text: string; note: string };
@@ -53,13 +54,18 @@ export async function listGuides(): Promise<SavedGuide[]> {
   const snap = await getDocs(query(await guidesRef(), orderBy("createdAt", "desc")));
   return snap.docs.map((d) => {
     const x = d.data() as LegacyGuide;
-    return { id: d.id, title: x.title, content: toContent(x), sources: x.sources ?? [] };
+    return { id: d.id, title: x.title, content: toContent(x), sources: x.sources ?? [], folderId: (d.data().folderId as string | undefined) || undefined };
   });
 }
 
-export async function saveGuide(guide: GuideData): Promise<SavedGuide> {
-  const ref = await addDoc(await guidesRef(), { ...guide, createdAt: serverTimestamp() });
-  return { id: ref.id, ...guide };
+export async function saveGuide(guide: GuideData, folderId?: string): Promise<SavedGuide> {
+  const ref = await addDoc(await guidesRef(), { ...guide, createdAt: serverTimestamp(), ...(folderId ? { folderId } : {}) });
+  return { id: ref.id, ...guide, folderId };
+}
+
+/** Change a guide's title. */
+export async function renameGuide(id: string, title: string) {
+  await updateDoc(doc(await guidesRef(), id), { title });
 }
 
 /** Deletes the guide and all of its annotations (subcollections aren't removed automatically). */
@@ -70,6 +76,37 @@ export async function deleteGuide(id: string) {
   notes.docs.forEach((n) => batch.delete(n.ref));
   batch.delete(doc(guides, id));
   await batch.commit();
+}
+
+// ── Folders: users/{uid}/guideFolders/{folderId}. A guide belongs to a folder via its `folderId` field. ──
+async function foldersRef() {
+  await auth.authStateReady();
+  if (!auth.currentUser) throw new Error("Not signed in to Firebase. Please log out and log back in.");
+  return collection(db, "users", auth.currentUser.uid, "guideFolders");
+}
+
+export async function listGuideFolders(): Promise<GuideFolder[]> {
+  const snap = await getDocs(query(await foldersRef(), orderBy("createdAt", "asc")));
+  return snap.docs.map((d) => ({ id: d.id, name: d.data().name }));
+}
+
+export async function createGuideFolder(name: string): Promise<GuideFolder> {
+  const ref = await addDoc(await foldersRef(), { name, createdAt: serverTimestamp() });
+  return { id: ref.id, name };
+}
+
+/** Deletes the folder only; its guides move back to "Unfiled" (they are not deleted). */
+export async function deleteGuideFolder(id: string, guideIds: string[]) {
+  const guides = await guidesRef();
+  const batch = writeBatch(db);
+  guideIds.forEach((gid) => batch.update(doc(guides, gid), { folderId: deleteField() }));
+  batch.delete(doc(await foldersRef(), id));
+  await batch.commit();
+}
+
+/** Move a guide into a folder, or pass null to make it unfiled. */
+export async function moveGuide(guideId: string, folderId: string | null) {
+  await updateDoc(doc(await guidesRef(), guideId), { folderId: folderId ?? deleteField() });
 }
 
 // ── Annotations ──

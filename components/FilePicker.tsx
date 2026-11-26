@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FiCheck, FiChevronDown } from "react-icons/fi";
+import { FiCheck, FiChevronDown, FiFolder, FiMinus } from "react-icons/fi";
 import { api } from "@/lib/api";
 import type { MaterialItem } from "@/lib/format";
 
-/** Multi-select dropdown of the user's uploaded files. An empty selection means "use all files". */
+/** Multi-select dropdown of the user's uploaded files and folders. Picking a folder selects every file in it (subfolders too). An empty selection means "use all files". */
 export default function FilePicker({ value, onChange }: { value: string[]; onChange: (ids: string[]) => void }) {
   const [files, setFiles] = useState<MaterialItem[]>([]);
   const [open, setOpen] = useState(false);
@@ -14,6 +14,23 @@ export default function FilePicker({ value, onChange }: { value: string[]; onCha
   useEffect(() => {
     api.get("/materials").then(({ data }) => setFiles(data.materials)).catch(() => {});
   }, []);
+
+  // Every distinct folder path (plus its parents) with the ids of the files inside it, subfolders included.
+  const folders = (() => {
+    const map = new Map<string, string[]>();
+    for (const f of files) {
+      if (!f.folder) continue;
+      const parts = f.folder.split("/");
+      for (let i = 1; i <= parts.length; i++) {
+        const path = parts.slice(0, i).join("/");
+        map.set(path, [...(map.get(path) ?? []), f.id]);
+      }
+    }
+    return [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
+  })();
+
+  const toggleFolder = (ids: string[], all: boolean) =>
+    onChange(all ? value.filter((x) => !ids.includes(x)) : [...new Set([...value, ...ids])]);
 
   // Close on outside click / Escape.
   useEffect(() => {
@@ -47,6 +64,28 @@ export default function FilePicker({ value, onChange }: { value: string[]; onCha
             <p className="px-4 py-3 text-sm text-ink/60">No uploaded files yet — add some in Materials.</p>
           ) : (
             <ul role="listbox" aria-multiselectable className="max-h-64 overflow-y-auto">
+              {folders.map(([path, ids]) => {
+                const count = ids.filter((id) => value.includes(id)).length;
+                const all = count === ids.length;
+                const depth = path.split("/").length - 1;
+                return (
+                  <li key={`folder:${path}`} role="option" aria-selected={all}>
+                    <button
+                      type="button"
+                      onClick={() => toggleFolder(ids, all)}
+                      style={{ paddingLeft: `${1 + depth}rem` }}
+                      className="flex w-full cursor-pointer items-center gap-3 bg-sky/20 py-2 pr-4 text-left text-sm font-bold hover:bg-lemon/40"
+                    >
+                      <span className={`grid size-5 shrink-0 place-items-center rounded border-2 border-ink ${count ? "bg-indigo text-white" : "bg-white"}`}>
+                        {all ? <FiCheck className="size-3" /> : count > 0 && <FiMinus className="size-3" />}
+                      </span>
+                      <FiFolder aria-hidden className="shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{path.split("/").pop()}</span>
+                      <span className="font-mono text-[11px] font-normal text-ink/55">{ids.length} file{ids.length === 1 ? "" : "s"}</span>
+                    </button>
+                  </li>
+                );
+              })}
               {files.map((f) => {
                 const on = value.includes(f.id);
                 return (

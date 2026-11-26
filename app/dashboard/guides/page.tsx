@@ -2,13 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useConfirm } from "@/components/ConfirmModal";
-import { FiArrowLeft, FiArrowRight, FiBookOpen, FiEdit3, FiSend, FiTrash2, FiX } from "react-icons/fi";
+import { FiArrowLeft, FiArrowRight, FiBookOpen, FiEdit2, FiEdit3, FiFolder, FiFolderPlus, FiSend, FiTrash2, FiX } from "react-icons/fi";
 import { api, apiError } from "@/lib/api";
 import {
-  addAnnotation, deleteAnnotation, deleteGuide, listAnnotations, listGuides, parseGuide, saveGuide, updateAnnotationNote,
-  type Annotation, type SavedGuide,
+  addAnnotation, createGuideFolder, deleteAnnotation, deleteGuide, deleteGuideFolder, listAnnotations, listGuideFolders, listGuides, moveGuide, parseGuide, renameGuide, saveGuide, updateAnnotationNote,
+  type Annotation, type GuideFolder, type SavedGuide,
 } from "@/lib/guides";
 import FilePicker from "@/components/FilePicker";
+import RenameInput from "@/components/RenameInput";
 import PageHeader from "@/components/PageHeader";
 import SpinningStar from "@/components/SpinningStar";
 import { Reveal } from "../../components/motion";
@@ -18,6 +19,9 @@ const tones = ["bg-coral/70", "bg-sky", "bg-lemon", "bg-mint"];
 export default function GuidesPage() {
   const [ask, confirmModal] = useConfirm();
   const [guides, setGuides] = useState<SavedGuide[]>([]);
+  const [folders, setFolders] = useState<GuideFolder[]>([]);
+  const [view, setView] = useState<"all" | "unfiled" | string>("all"); // "all", "unfiled", or a folder id
+  const [newFolder, setNewFolder] = useState<string | null>(null); // null = not creating
   const [loading, setLoading] = useState(true);
   const [openId, setOpenId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState("");
@@ -27,9 +31,10 @@ export default function GuidesPage() {
   const [created, setCreated] = useState<{ id: string; title: string } | null>(null);
 
   useEffect(() => {
-    listGuides()
-      .then((list) => {
+    Promise.all([listGuides(), listGuideFolders()])
+      .then(([list, f]) => {
         setGuides(list);
+        setFolders(f);
         // Linked from the planner: /dashboard/guides?open=<id> opens that guide.
         const id = new URLSearchParams(window.location.search).get("open");
         if (id && list.some((g) => g.id === id)) setOpenId(id);
@@ -38,6 +43,7 @@ export default function GuidesPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   const open = guides.find((g) => g.id === openId) ?? null;
 
   const remove = async (id: string) => {
@@ -51,6 +57,54 @@ export default function GuidesPage() {
     }
   };
 
+  const rename = async (id: string, title: string) => {
+    setRenamingId(null);
+    try {
+      await renameGuide(id, title);
+      setGuides((g) => g.map((x) => (x.id === id ? { ...x, title } : x)));
+    } catch (e) {
+      setError(`Couldn't rename: ${(e as Error).message}`);
+    }
+  };
+
+  const addFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = (newFolder ?? "").trim();
+    if (!name) return setNewFolder(null);
+    try {
+      const f = await createGuideFolder(name);
+      setFolders((x) => [...x, f]);
+      setView(f.id);
+      setNewFolder(null);
+    } catch (err) {
+      setError(`Couldn't create folder: ${(err as Error).message}`);
+    }
+  };
+
+  const removeFolder = async (f: GuideFolder) => {
+    if (!(await ask(`Delete the folder "${f.name}"? Its guides are kept and moved to Unfiled.`))) return;
+    try {
+      await deleteGuideFolder(f.id, guides.filter((g) => g.folderId === f.id).map((g) => g.id));
+      setFolders((x) => x.filter((y) => y.id !== f.id));
+      setGuides((x) => x.map((g) => (g.folderId === f.id ? { ...g, folderId: undefined } : g)));
+      setView("all");
+    } catch (err) {
+      setError(`Couldn't delete folder: ${(err as Error).message}`);
+    }
+  };
+
+  const move = async (guideId: string, folderId: string) => {
+    try {
+      await moveGuide(guideId, folderId || null);
+      setGuides((x) => x.map((g) => (g.id === guideId ? { ...g, folderId: folderId || undefined } : g)));
+    } catch (err) {
+      setError(`Couldn't move guide: ${(err as Error).message}`);
+    }
+  };
+
+  const activeFolder = folders.find((f) => f.id === view);
+  const visible = guides.filter((g) => (view === "all" ? true : view === "unfiled" ? !g.folderId : g.folderId === view));
+
   const generate = async (e: React.FormEvent) => {
     e.preventDefault();
     const request = prompt.trim();
@@ -61,7 +115,7 @@ export default function GuidesPage() {
     try {
       // The study guide agent (Ollama + your uploaded materials) writes the guide.
       const { data } = await api.post("/guides", { prompt: request, materialIds: picked }, { timeout: 900000 });
-      const saved = await saveGuide(data.guide); // persist to Firestore
+      const saved = await saveGuide(data.guide, activeFolder?.id); // persist to Firestore, into the open folder
       setGuides((g) => [saved, ...g]);
       setPrompt("");
       setCreated({ id: saved.id, title: saved.title }); // don't open it; let the user decide
@@ -100,7 +154,7 @@ export default function GuidesPage() {
             <input
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Ask the agent for a study guide, e.g. “midterm review of my lecture notes”"
+              placeholder={activeFolder ? `New guide in “${activeFolder.name}”, e.g. “midterm review of my lecture notes”` : "Ask the agent for a study guide, e.g. “midterm review of my lecture notes”"}
               aria-label="Study guide prompt"
               className="min-w-0 flex-1 bg-transparent px-3 py-2 outline-none placeholder:text-ink/40"
             />
@@ -124,14 +178,44 @@ export default function GuidesPage() {
           </p>
         )}
 
+        {/* Folders */}
+        <div className="flex flex-wrap items-center gap-2">
+          {[{ id: "all", name: "All" }, { id: "unfiled", name: "Unfiled" }, ...folders].map((f) => (
+            <button key={f.id} type="button" onClick={() => setView(f.id)} aria-pressed={view === f.id} className={`flex cursor-pointer items-center gap-1.5 rounded-full border-2 border-ink px-3.5 py-1.5 text-xs font-bold transition hover:-translate-y-0.5 ${view === f.id ? "bg-lemon shadow-[2px_2px_0_var(--color-ink)]" : "bg-white"}`}>
+              {f.id !== "all" && f.id !== "unfiled" && <FiFolder aria-hidden />}
+              {f.name}
+            </button>
+          ))}
+          {newFolder === null ? (
+            <button type="button" onClick={() => setNewFolder("")} className="flex cursor-pointer items-center gap-1.5 rounded-full border-2 border-dashed border-ink px-3.5 py-1.5 text-xs font-bold hover:bg-white"><FiFolderPlus aria-hidden /> New folder</button>
+          ) : (
+            <form onSubmit={addFolder} className="flex items-center gap-1 rounded-full border-2 border-ink bg-white py-1 pl-3 pr-1">
+              <input autoFocus value={newFolder} onChange={(e) => setNewFolder(e.target.value)} placeholder="Folder name" aria-label="Folder name" maxLength={40} className="w-32 bg-transparent text-xs font-bold outline-none" />
+              <button type="submit" className="cursor-pointer rounded-full bg-indigo px-2.5 py-1 text-xs font-bold text-white">Add</button>
+              <button type="button" onClick={() => setNewFolder(null)} aria-label="Cancel" className="cursor-pointer rounded-full p-1.5 hover:bg-ink/10"><FiX /></button>
+            </form>
+          )}
+        </div>
+        {activeFolder && (
+          <div className="flex items-center justify-between rounded-xl bg-ink/5 px-4 py-2 text-sm">
+            <span className="flex items-center gap-2 font-bold"><FiFolder aria-hidden /> {activeFolder.name} <span className="font-mono text-xs font-normal text-ink/55">· {visible.length} guide{visible.length === 1 ? "" : "s"}</span></span>
+            <button type="button" onClick={() => removeFolder(activeFolder)} className="flex cursor-pointer items-center gap-1.5 font-mono text-xs font-bold uppercase text-coral hover:underline"><FiTrash2 aria-hidden /> Delete folder</button>
+          </div>
+        )}
+
         {loading ? (
           <p className="font-mono text-xs text-ink/55">Loading…</p>
-        ) : guides.length === 0 ? (
-          <p className="rounded-2xl border-2 border-dashed border-ink/40 p-6 text-center text-ink/60">No study guides yet — ask the agent to write one from your materials.</p>
+        ) : visible.length === 0 ? (
+          <p className="rounded-2xl border-2 border-dashed border-ink/40 p-6 text-center text-ink/60">
+            {guides.length === 0 ? "No study guides yet — ask the agent to write one from your materials." : "No guides here yet. Create one, or move a guide into this view."}
+          </p>
         ) : (
           <ul className="space-y-3">
-            {guides.map((g, n) => (
-              <li key={g.id} className="flex items-center gap-2 rounded-2xl border-2 border-ink bg-white shadow-[4px_4px_0_var(--color-ink)] transition hover:-translate-y-0.5">
+            {visible.map((g, n) => (
+              <li key={g.id} className="flex flex-wrap items-center gap-2 rounded-2xl border-2 border-ink bg-white shadow-[4px_4px_0_var(--color-ink)] transition hover:-translate-y-0.5">
+                {renamingId === g.id ? (
+                  <RenameInput initial={g.title} label={`New title for ${g.title}`} onSave={(t) => rename(g.id, t)} onCancel={() => setRenamingId(null)} />
+                ) : (
                 <button type="button" onClick={() => setOpenId(g.id)} className="flex min-w-0 flex-1 cursor-pointer items-center gap-4 p-4 text-left">
                   <span className={`grid size-11 shrink-0 place-items-center rounded-xl border-2 border-ink ${tones[n % tones.length]}`}><FiBookOpen /></span>
                   <span className="min-w-0 flex-1">
@@ -140,6 +224,12 @@ export default function GuidesPage() {
                   </span>
                   <FiArrowRight aria-hidden />
                 </button>
+                )}
+                <button type="button" onClick={() => setRenamingId(g.id)} aria-label={`Rename ${g.title}`} className="cursor-pointer rounded-lg p-2 hover:bg-lemon/50"><FiEdit2 /></button>
+                <select value={g.folderId ?? ""} onChange={(e) => move(g.id, e.target.value)} aria-label={`Folder for ${g.title}`} className="max-w-36 cursor-pointer rounded-lg border-2 border-ink bg-paper px-2 py-1.5 text-xs font-bold">
+                  <option value="">Unfiled</option>
+                  {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                </select>
                 <button type="button" onClick={() => remove(g.id)} aria-label={`Delete ${g.title}`} className="mr-3 cursor-pointer rounded-lg p-2 hover:bg-coral/30"><FiTrash2 /></button>
               </li>
             ))}
