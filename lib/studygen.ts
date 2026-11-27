@@ -121,6 +121,19 @@ RULES:
 - If the excerpts do not cover the request, write from general knowledge.
 - Be complete: cover every important idea in the excerpts, with as much length as that takes. Do not pad, and do not repeat yourself between sections.`;
 
+/**
+ * If the line is a code-fence marker, returns its language ("" for none); otherwise null. Accepts the proper triple backticks (```python)
+ * and the variants small models produce: one or two backticks alone on a line, three apostrophes, or ~~~. A balanced inline-code
+ * line such as `x` never matches because a marker line holds only the fence and an optional language word.
+ */
+export function fenceLang(line: string): string | null {
+  const t = line.trim();
+  let m = /^(?:`{3,}|'{3}|~{3,})\s*([\w+#-]*).*$/.exec(t);
+  if (m) return m[1];
+  m = /^`{1,2}\s*([\w+#-]*)$/.exec(t);
+  return m ? m[1] : null;
+}
+
 /** Normalizes model output into the guide's plain-text format (## headings, "- " bullets, no inline markdown). */
 export function cleanGuide(text: string, keepBold = false, keepCode = false) {
   if (keepCode) {
@@ -128,7 +141,8 @@ export function cleanGuide(text: string, keepBold = false, keepCode = false) {
     const out: string[] = [];
     let inFence = false;
     for (const raw of text.replace(/\r/g, "").split("\n")) {
-      if (/^\s*```/.test(raw)) { inFence = !inFence; out.push(raw.trim()); continue; }
+      const lang = fenceLang(raw);
+      if (lang !== null) { out.push(inFence ? "```" : "```" + lang); inFence = !inFence; continue; } // normalized to a proper fence
       if (inFence) { out.push(raw); continue; }
       const l = raw.replace(/\*\*(.+?)\*\*/g, keepBold ? "**$1**" : "$1").replace(/`([^`]+)`/g, "$1")
         .replace(/^\s*#{1,6}\s+/, "## ").replace(/^\s*[*•]\s+/, "- ").replace(/^\s*\d+[.)]\s+/, "- ");

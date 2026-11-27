@@ -1,5 +1,6 @@
 import { addDoc, collection, deleteDoc, deleteField, doc, getDocs, orderBy, query, serverTimestamp, updateDoc, writeBatch } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
+import { fenceLang } from "@/lib/studygen";
 
 /**
  * Study guides live at users/{uid}/studyGuides/{guideId}: one full guide as a single text `content`.
@@ -34,13 +35,13 @@ export function parseGuide(content: string): Block[] {
   const blocks: Block[] = [];
   let code: { lang: string; lines: string[] } | null = null; // inside a ``` fence
   for (const raw of content.split("\n")) {
-    const fence = /^\s*```\s*([\w+#-]*)/.exec(raw);
+    const fenceLanguage = fenceLang(raw);
     if (code) {
-      if (fence) { blocks.push({ type: "code", text: code.lines.join("\n"), lang: code.lang || undefined }); code = null; }
+      if (fenceLanguage !== null) { blocks.push({ type: "code", text: code.lines.join("\n"), lang: code.lang || undefined }); code = null; }
       else code.lines.push(raw);
       continue;
     }
-    if (fence) { code = { lang: fence[1], lines: [] }; continue; }
+    if (fenceLanguage !== null) { code = { lang: fenceLanguage, lines: [] }; continue; }
     const line = raw.trim();
     if (!line) continue;
     if (/^#{1,6}\s+/.test(line)) blocks.push({ type: "h", ...withBold(line.replace(/^#{1,6}\s+/, "")) });
