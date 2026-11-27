@@ -6,7 +6,7 @@ An AI study workspace for college students. Upload your course materials, then c
 
 - **Study Materials**: upload files or whole folders (drag and drop supported, up to 25 MB per file). Files are chunked, embedded and indexed so the tutor can search them. Files can be renamed.
 - **AI Tutor**: streaming chat with an orchestrator that routes each message to the right agent:
-  - subject tutors for math, science, coding (CS) and humanities, plus a general tutor
+  - subject tutors for math, science, coding (CS), English and humanities, plus a general tutor
   - a vision agent for images (drag, paste or attach)
   - optional web search for current-events questions
   - voice input and spoken replies (Kokoro text-to-speech)
@@ -94,7 +94,7 @@ Models and services:
 | `OLLAMA_MODEL` | general tutor, and the fallback for other roles | `gemma4:12b` |
 | `OLLAMA_ROUTER_MODEL` | orchestrator and classifier | `llama3.1:8b` |
 | `OLLAMA_MATH_MODEL`, `OLLAMA_SCIENCE_MODEL` | reasoning tutors | `deepseek-r1:latest` |
-| `OLLAMA_CS_MODEL`, `OLLAMA_HUMANITIES_MODEL` | coding and humanities tutors | `OLLAMA_MODEL` |
+| `OLLAMA_CS_MODEL`, `OLLAMA_ENGLISH_MODEL`, `OLLAMA_HUMANITIES_MODEL` | coding, English and humanities tutors | `OLLAMA_MODEL` |
 | `OLLAMA_FLASHCARD_MODEL`, `OLLAMA_QUIZ_MODEL`, `OLLAMA_GUIDE_MODEL`, `OLLAMA_VIDEO_MODEL` | study-artifact agents | `OLLAMA_MODEL` |
 | `OLLAMA_VISION_MODEL` | image questions | `qwen3-vl:8b` |
 | `OLLAMA_EMBED_MODEL` | embeddings for RAG | `embeddinggemma` |

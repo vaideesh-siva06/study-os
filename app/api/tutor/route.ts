@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { modelName } from "@/lib/ollama";
 import { getUid } from "@/lib/materials";
 import { searchWeb as runWebSearch, webContext } from "@/lib/websearch";
 import { parseSpec, renderVideo, videoReady } from "@/lib/video";
@@ -46,6 +47,7 @@ export async function POST(req: NextRequest) {
     async start(controller) {
       const send = (event: object) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
       const status = (text: string) => send({ type: "status", text });
+      const model = (role: Parameters<typeof modelName>[0]) => send({ type: "model", name: modelName(role) }); // which model writes the reply
       const sourcesLine = (sources: string[]) => (sources.length ? `\n\n**Sources:** ${sources.join(", ")}` : "");
 
       /** Announce what is being searched for, run retrieval, then report only the files that matched. */
@@ -62,6 +64,7 @@ export async function POST(req: NextRequest) {
       try {
         const askVision = async () => {
           status("Looking at your image");
+          model("vision");
           const answer = await streamVisionAgent(messages, req.signal);
           for await (const chunk of answer) {
             const t = typeof chunk.content === "string" ? chunk.content : "";
@@ -122,6 +125,7 @@ export async function POST(req: NextRequest) {
               previous = { reply, error: parsed.error };
               continue;
             }
+            model("video");
             status("Rendering the video with narration (this can take a few minutes)");
             const r = await renderVideo(uid, parsed.spec, req.signal);
             if (r.ok) {
@@ -148,6 +152,7 @@ export async function POST(req: NextRequest) {
           try {
             const { context, sources } = await gather(question, specialist.k);
             status(specialist.label);
+            model(route as "flashcards" | "quiz" | "guide");
             if (route === "flashcards") {
               const set = await runFlashcardAgent(question, context);
               send({ type: "result", kind: "flashcards", text: formatSet(set) + sourcesLine(sources), set });
@@ -170,7 +175,7 @@ export async function POST(req: NextRequest) {
         let webCtx = "";
         if (searchWeb && process.env.LANGSEARCH_API_KEY) {
           status("Searching the web");
-          const results = await runWebSearch(lastText, 4, req.signal);
+          const results = await runWebSearch(lastText, 4, req.signal, /\b(latest|news|today|tonight|right now|last (night|game|match)|yesterday|scores?|who (won|is winning)|weather|stock price|current)\b/i.test(lastText) ? "oneWeek" : /\b(recent(ly)?|this (week|month|season)|last (week|season)|standings)\b/i.test(lastText) ? "oneMonth" : "noLimit");
           webCtx = webContext(results);
           results.forEach((r) => status(`Reading ${r.title}`));
         }
@@ -180,6 +185,7 @@ export async function POST(req: NextRequest) {
         if (subject !== "general" && !voice) {
           try {
             status(isReasoningSubject(subject) ? `Working through it with the ${subject} tutor` : `Writing the answer with the ${subject === "cs" ? "coding" : subject} tutor`);
+            model(subject);
             let announced = false;
             const answer = await streamSubjectAgent(subject, textMessages, context + webCtx, req.signal, () => {
               if (!announced) status("Thinking it through step by step");
@@ -197,6 +203,7 @@ export async function POST(req: NextRequest) {
         }
         if (!streamed) {
           status("Writing the answer");
+          model("general");
           const answer = await streamGeneralAgent(textMessages, context + webCtx, req.signal, Boolean(voice));
           let thinkingShown = false;
           for await (const chunk of answer) {

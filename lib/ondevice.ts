@@ -13,7 +13,7 @@ let state: "idle" | "loading" | "ready" | "unavailable" = "idle";
 
 /** Messages that need something only the server has: materials, generated study artifacts, the web, or the Ollama specialist tutors. */
 const NEEDS_SERVER =
-  /\b(flash\s?cards?|study cards?|quiz|practice (test|exam)|multiple[- ]choice|study guide|cheat sheet|summar(y|ize|ise)|outline|videos?|animat\w*|clips?)\b|\b(my|the|uploaded|attached)\s+(notes?|files?|materials?|slides?|lectures?|pdfs?|documents?|textbook|syllabus|readings?)\b|\b(search|google|look\s?up|browse|online|on the web|latest|news|today|yesterday|tonight|right now|this (week|month|year)|price of|weather|scores?|202[5-9])\b/i;
+  /\b(flash\s?cards?|study cards?|quiz|practice (test|exam)|multiple[- ]choice|study guide|cheat sheet|summar(y|ize|ise)|outline|videos?|animat\w*|clips?)\b|\b(my|the|uploaded|attached)\s+(notes?|files?|materials?|slides?|lectures?|pdfs?|documents?|textbook|syllabus|readings?)\b|\b(search|google|look\s?up|browse|online|on the web|latest|news|today|yesterday|tonight|right now|this (week|month|year)|price of|weather|scores?|202[5-9]|last (game|match|night|season|week)|(most )?recent(ly)?|currently|current (champion|president|ceo|record|standings?)|who (won|is winning)|standings|this season|new(est)? (release|version))\b/i;
 
 const SYSTEM =
   "You are StudyOS, a friendly, concise AI tutor helping a college student study. Explain clearly, use examples, and ask a short follow-up question when helpful. " +
@@ -68,6 +68,7 @@ export async function tryOnDevice(history: Msg[], voice: boolean, signal: AbortS
     const body = new ReadableStream<Uint8Array>({
       async start(c) {
         try {
+          c.enqueue(line({ type: "model", name: "Gemini Nano (on-device)" }));
           c.enqueue(line({ type: "status", text: "Answering on your device with Gemini Nano" }));
           let r = first;
           while (!r.done) {

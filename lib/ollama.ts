@@ -13,15 +13,16 @@ import { ChatOllama } from "@langchain/ollama";
  *   OLLAMA_SCIENCE_MODEL    physics/chemistry/biology tutor, a reasoning model (default deepseek-r1:latest)
  *   OLLAMA_CS_MODEL         computer science tutor (defaults to OLLAMA_MODEL)
  *   OLLAMA_HUMANITIES_MODEL writing/history/social science tutor (defaults to OLLAMA_MODEL)
+ *   OLLAMA_ENGLISH_MODEL    English tutor: writing, grammar, literature, essays (defaults to OLLAMA_MODEL)
  *   OLLAMA_BASE_URL
  * Using different models per role makes Ollama swap models in memory, so the default is one for all.
  */
-export type AgentRole = "general" | "router" | "flashcards" | "quiz" | "guide" | "vision" | "video" | "math" | "science" | "cs" | "humanities";
+export type AgentRole = "general" | "router" | "flashcards" | "quiz" | "guide" | "vision" | "video" | "math" | "science" | "cs" | "humanities" | "english";
 
 /** Roles whose model thinks out loud (<think> blocks) and so needs a bigger token budget and slower, careful decoding. */
 export const REASONING_ROLES: AgentRole[] = ["math", "science"];
 
-export function createModel(role: AgentRole, temperature = 0.4, opts: { maxTokens?: number; numCtx?: number; think?: boolean } = {}) {
+export function modelName(role: AgentRole): string {
   const base = process.env.OLLAMA_MODEL || "gemma4:12b";
   const model =
     role === "router" ? process.env.OLLAMA_ROUTER_MODEL || "llama3.1:8b"
@@ -32,9 +33,15 @@ export function createModel(role: AgentRole, temperature = 0.4, opts: { maxToken
     : role === "math" ? process.env.OLLAMA_MATH_MODEL || "deepseek-r1:latest"
     : role === "science" ? process.env.OLLAMA_SCIENCE_MODEL || "deepseek-r1:latest"
     : role === "cs" ? process.env.OLLAMA_CS_MODEL || base
+    : role === "english" ? process.env.OLLAMA_ENGLISH_MODEL || base
     : role === "humanities" ? process.env.OLLAMA_HUMANITIES_MODEL || base
     : role === "vision" ? process.env.OLLAMA_VISION_MODEL || "qwen3-vl:8b"
     : base;
+  return model;
+}
+
+export function createModel(role: AgentRole, temperature = 0.4, opts: { maxTokens?: number; numCtx?: number; think?: boolean } = {}) {
+  const model = modelName(role);
   // numCtx: Ollama's default context window is small; the agents pass several document excerpts plus
 // instructions, and anything over the window is silently cut off (which drops the instructions first).
   // Thinking models reason before answering (slow to the first word). The router and the structured-output agents

@@ -1,5 +1,6 @@
 "use client";
 
+import { tryGemini } from "@/lib/gemini";
 import { tryOnDevice, warmUpOnDevice } from "@/lib/ondevice";
 import { useEffect, useRef, useState } from "react";
 import { useConfirm } from "@/components/ConfirmModal";
@@ -15,7 +16,7 @@ import Markdown from "@/components/Markdown";
 import { Reveal } from "../../components/motion";
 import { useAuth } from "@/context/AuthContext";
 
-type Msg = { role: "user" | "ai"; text: string; images?: string[]; video?: string }; // images: downscaled JPEG data URLs; video: rendered explainer id
+type Msg = { role: "user" | "ai"; text: string; images?: string[]; video?: string; model?: string }; // images: downscaled JPEG data URLs; video: rendered explainer id
 
 const MAX_IMAGES = 4;
 
@@ -368,10 +369,11 @@ export default function TutorPage() {
     abortRef.current = abort;
     await persist(chatId, history); // save the user's message before the model answers
     let spoken = ""; // what voice mode reads aloud
+    let model: string | undefined; // which model is answering
     let partial = ""; // reply text received so far (kept if the student stops generation)
     try {
-      // Gemini Nano (on-device, via Firebase AI Logic) answers plain chat first; everything else, or any failure, goes to the Ollama server.
-      const res = (await tryOnDevice(history, voice, abort.signal)) ?? (await fetch("/api/tutor", {
+      // Order: cloud Gemini (Firebase AI Logic, multimodal) -> Gemini Nano on-device -> Ollama server (/api/tutor). Materials and study artifacts go straight to the server.
+      const res = (await tryGemini(history, voice, abort.signal)) ?? (await tryOnDevice(history, voice, abort.signal)) ?? (await fetch("/api/tutor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages: history, voice }),
@@ -393,6 +395,8 @@ export default function TutorPage() {
         const ev = JSON.parse(line);
         if (ev.type === "status") {
           setSteps((s) => [...s, ev.text]);
+        } else if (ev.type === "model") {
+          model = ev.name;
         } else if (ev.type === "delta") {
           reply += ev.text;
           partial = reply;
@@ -401,7 +405,7 @@ export default function TutorPage() {
           started = true;
           setTyping(false);
           // First chunk adds the AI bubble; later chunks update it in place.
-          setMsgs((m) => (first ? [...m, { role: "ai", text: snapshot }] : [...m.slice(0, -1), { role: "ai", text: snapshot }]));
+          setMsgs((m) => (first ? [...m, { role: "ai", text: snapshot, ...(model ? { model } : {}) }] : [...m.slice(0, -1), { role: "ai", text: snapshot, ...(model ? { model } : {}) }]));
         } else if (ev.type === "error") {
           throw new Error(ev.error);
         } else if (ev.type === "result") {
@@ -423,7 +427,7 @@ export default function TutorPage() {
           } catch (e) {
             note = `\n\n(Couldn't save it: ${(e as Error).message})`;
           }
-          final = { role: "ai", text: ev.text + note, ...(ev.kind === "video" ? { video: ev.videoId } : {}) };
+          final = { role: "ai", text: ev.text + note, ...(model ? { model } : {}), ...(ev.kind === "video" ? { video: ev.videoId } : {}) };
           setMsgs((m) => [...m, final!]);
           setTyping(false);
         }
@@ -437,14 +441,14 @@ export default function TutorPage() {
         for (const line of lines) await handle(line);
       }
       await handle(buffer);
-      const saved = final ?? (reply ? { role: "ai" as const, text: reply } : null);
+      const saved = final ?? (reply ? { role: "ai" as const, text: reply, ...(model ? { model } : {}) } : null);
       spoken = final ? "Done. I made that and saved it. You can see it in the chat." : reply;
       if (saved) await persist(chatId, [...history, saved]);
     } catch (e) {
       if (abort.signal.aborted) {
         // The student pressed Stop: keep whatever text already arrived, add nothing else.
         spoken = "";
-        if (partial) await persist(chatId, [...history, { role: "ai", text: partial }]);
+        if (partial) await persist(chatId, [...history, { role: "ai", text: partial, ...(model ? { model } : {}) }]);
       } else {
         console.error(e);
         const detail = e instanceof Error ? e.message : "";
@@ -626,6 +630,7 @@ export default function TutorPage() {
                         <div className="max-w-[85%] xl:max-w-3xl rounded-2xl rounded-bl-sm border-2 border-ink bg-paper px-4 py-2.5 text-sm">
                           {m.video && <video controls preload="metadata" src={`/api/videos/${m.video}`} className="mb-2 w-full rounded-xl border-2 border-ink bg-black" />}
                           <Markdown>{m.text}</Markdown>
+                          {m.model && <p className="mt-2 font-mono text-[11px] text-ink/50">Answered by {m.model}</p>}
                         </div>
                       )}
                       </div>

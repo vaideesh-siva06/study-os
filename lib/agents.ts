@@ -9,7 +9,7 @@ export type FlashcardSet = { title: string; cards: Flashcard[] };
 export type QuizQuestion = { question: string; options: string[]; answerIndex: number; explanation: string; source?: string };
 export type Quiz = { title: string; questions: QuizQuestion[] };
 export type StudyGuide = { title: string; content: string; sources: string[] };
-export type Subject = "math" | "science" | "cs" | "humanities" | "general";
+export type Subject = "math" | "science" | "cs" | "humanities" | "english" | "general";
 export type Route = "general" | "flashcards" | "quiz" | "guide" | "video";
 
 const toMessages = (msgs: Msg[]): BaseMessage[] =>
@@ -48,10 +48,10 @@ export async function buildContext(uid: string, question: string, k?: number, ma
 const routeSchema = z.object({
   agent: z.enum(["general", "flashcards", "quiz", "guide", "video"]).describe("Which agent should handle the latest user message"),
   subject: z
-    .enum(["math", "science", "cs", "humanities", "general"])
+    .enum(["math", "science", "cs", "humanities", "english", "general"])
     .describe(
       'Subject of the latest message, used to pick a specialist tutor: "math" (pure mathematics: algebra, calculus, statistics, proofs, equations with no physical setting), "science" (physics, chemistry, biology, engineering science, including word problems about forces, motion, energy, circuits, reactions, even when they involve numbers and calculations), ' +
-        '"cs" (the coding tutor: any programming or code request such as writing, explaining or debugging code in any language, loops, functions, classes, algorithms, data structures, SQL, git, error messages, software engineering), "humanities" (writing, essays, history, literature, languages, social sciences, business), "general" (greetings, thanks, small talk, sports, news, current events, entertainment, everyday questions, study advice and study techniques (how flashcards, spaced repetition or note-taking work), questions about the app, anything else or unclear). ' +
+        '"cs" (the coding tutor, ONLY when the student wants code written, explained, run or debugged; NOT for summarizing or asking about lecture slides, notes, course materials or CS theory/history, and NOT just because the course is a CS course: those are "general". Programming requests such as writing, explaining or debugging code in any language, loops, functions, classes, algorithms, data structures, SQL, git, error messages, software engineering), "english" (the English tutor: essays and writing help, thesis statements, grammar, punctuation, style, proofreading, rhetoric, literary analysis, books, poems, reading comprehension, vocabulary), "humanities" (history, philosophy, foreign languages, social sciences, business, economics), "general" (greetings, thanks, small talk, sports, news, current events, entertainment, everyday questions, study advice and study techniques (how flashcards, spaced repetition or note-taking work), questions about the app, anything else or unclear). ' +
         'Judge by what the latest message is actually about; for a short follow-up ("what about part b?", "why?") use the subject of the conversation so far. A subject word appearing only as an example does not make it that subject.',
     ),
   searchMaterials: z
@@ -85,7 +85,8 @@ export async function classifySubject(text: string): Promise<Subject> {
           '- "math": pure mathematics (algebra, calculus, statistics, proofs, equations with no physical setting).\n' +
           '- "science": physics, chemistry, biology, including word problems about forces, motion, energy, circuits, reactions, even with numbers and calculations.\n' +
           '- "cs": programming, code, error messages, algorithms, data structures, software.\n' +
-          '- "humanities": history, literature, writing, essays, languages, social sciences, business, economics.\n' +
+          '- "english": English class: essays, writing, grammar, proofreading, rhetoric, literary analysis, books, poems, reading comprehension, vocabulary.\n' +
+          '- "humanities": history, philosophy, foreign languages, social sciences, business, economics.\n' +
           '- "general": anything else, such as photos, scenery, people, animals, objects, or unclear content. Do not guess a subject when the content is not study material.',
       ),
       new HumanMessage(text.slice(0, 3000)),
@@ -98,7 +99,7 @@ export async function classifySubject(text: string): Promise<Subject> {
 }
 
 /** Words that mean a message is about programming; used to override the router when it mislabels code questions. */
-const CODE_TERMS = /\b(for|while|do-while|nested)\s+loops?\b|\b(python|java|javascript|typescript|c\+\+|c#|golang|rust|kotlin|swift|ruby|php|sql|html|css|bash|git|react|node\.?js)\b|\b(loops?|function|method|class|variable|array|dictionary|hash ?map|pointer|recursion|compiler|syntax|exception|stack trace|api|algorithm|data structure|linked list|binary tree|big[- ]?o|code|coding|programming|debug|bug)\b/i;
+const CODE_TERMS = /\b(for|while|do-while|nested)\s+loops?\b|\b(python|java|javascript|typescript|c\+\+|c#|golang|rust|kotlin|swift|ruby|php|sql|html|css|bash|git|react|node\.?js)\b|\b(loops?|functions?|variables?|arrays?|dictionary|hash ?map|pointers?|recursion|compiler|syntax|exceptions?|stack trace|algorithms?|data structures?|linked list|binary tree|big[- ]?o|code|coding|programming|debug|bugs?)\b/i;
 
 /** Decides which specialist agent handles the latest message. Falls back to the general agent on any failure. */
 export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; subject: Subject; searchMaterials: boolean; searchWeb: boolean; refersToImage: boolean }> {
@@ -131,15 +132,25 @@ export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; subj
     if (out.searchWeb) {
       const last = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
       const explicit = /\b(search|google|look\s?up|browse|find|check)\b[^.?!]*\b(the web|web|online|internet|google)\b|\bon the (web|internet)\b|\bonline\b|\bgoogle (it|this|that)\b/i;
-      const current = /\b(latest|news|today'?s|right now|this (week|month|year)|price of|stock price|weather|release date|who (won|is winning)|yesterday|last night|tonight|scores?|results? (of|from)|standings|202[5-9])\b/i;
+      const current = /\b(latest|news|today'?s|right now|this (week|month|year)|price of|stock price|weather|release date|who (won|is winning)|yesterday|last night|tonight|scores?|results? (of|from)|standings|202[5-9]|last (game|match|night|season|week)|(most )?recent(ly)?|currently|current (champion|president|ceo|record)|this season)\b/i;
       if (!explicit.test(last) && !current.test(last)) out.searchWeb = false;
+    }
+    // ...and the reverse: a clearly time-sensitive message always searches, even when the small router model says no.
+    {
+      const last = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
+      if (out.agent === "general" && /\b(latest|news|today'?s|right now|stock price|weather|release date|who (won|is winning)|last night|tonight|standings|scores?|last (game|match))\b|\bsearch (the )?(web|online)\b|\bgoogle\b/i.test(last)) out.searchWeb = true;
     }
     // A question that needs the web is about the outside world, not a course subject, so the general tutor answers it.
     if (out.searchWeb) out.subject = "general";
     // Safety net: obvious programming terms always go to the coding tutor (the small router model sometimes calls them math).
     const codeText = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
-    if (CODE_TERMS.test(codeText)) {
+    const isSummary = /\b(summari[sz]e|summary|recap|overview|tl;?dr)\b/i.test(codeText) && !/```/.test(codeText);
+    const isCoding = !isSummary && (CODE_TERMS.test(codeText) || /```/.test(codeText));
+    if (isCoding) {
       if (out.agent === "general" && !out.searchWeb) out.subject = "cs";
+    } else if (out.subject === "cs") {
+      // The coding tutor is only for actual code. Summaries, lecture/course questions and CS theory go to the general tutor.
+      out.subject = "general";
     }
     // Safety net: pure small talk never needs a subject specialist.
     const lastUser = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
@@ -177,8 +188,11 @@ const SUBJECT_PROMPTS: Record<Exclude<Subject, "general">, string> = {
     "When debugging, find the actual cause before suggesting a fix, and show the corrected code. Teach rather than just dump code: point out the key idea and common mistakes. " +
     "Answer from your own knowledge; do not look things up on the web for ordinary programming questions.",
   humanities:
-    "You are StudyOS's humanities and writing tutor. Give well-organized, balanced explanations with specific evidence and context. For essays, comment on thesis, structure and argument, and give concrete suggestions instead of rewriting the whole piece. " +
+    "You are StudyOS's humanities tutor (history, philosophy, languages, social sciences, business, economics). Give well-organized, balanced explanations with specific evidence and context. " +
     "Distinguish facts from interpretations.",
+  english:
+    "You are StudyOS's English tutor: writing, grammar, literature and reading. For essays, comment on thesis, structure, evidence and style, and give concrete suggestions with short example rewrites instead of rewriting the whole piece. " +
+    "For grammar, state the rule, show the correction and explain why. For literary analysis, ground claims in quoted text and discuss theme, character, tone and technique. Keep the student's own voice.",
 };
 
 /** Removes <think>…</think> reasoning from a streamed reply (DeepSeek-R1 style models), including tags split across chunks. */

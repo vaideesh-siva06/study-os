@@ -74,13 +74,16 @@ export function mathToText(src: string): string {
 
 /** A `$...$` span only counts as math if it contains LaTeX-looking syntax (so "$5 and $10" is left alone). */
 const looksLikeMath = (m: string) => /[\\^_{}]/.test(m);
+/** Simple spans like `$320$`, `$x$` or `$5 \times 4$`: short, no words. Together with the spacing rule below this leaves "$5 and $10" alone. */
+const simpleMath = (m: string) => m.length <= 30 && !/[A-Za-z]{3,}/.test(m);
 
 const convertMath = (text: string) =>
   boxToMarker(boxify(
   text
     .replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]/g, (_, a, b) => `\n\n${mathToText((a ?? b).trim())}\n\n`)
     .replace(/\\\(([\s\S]+?)\\\)/g, (_, m) => mathToText(m))
-    .replace(/\$([^$\n]+?)\$/g, (whole, m) => (looksLikeMath(m) ? mathToText(m) : whole))));
+    // Pandoc rule: the opening $ is followed by non-space, the closing $ is preceded by non-space and not followed by a digit.
+    .replace(/\$(?=\S)([^$\n]*?\S)\$(?!\d)/g, (whole, m) => (looksLikeMath(m) || simpleMath(m) ? mathToText(m) : whole))));
 
 /** Fenced code (including one still streaming in, with no closing fence yet) and inline code: never touched. */
 const CODE = /(^[ \t]*(?:```|~~~)[\s\S]*?(?:^[ \t]*(?:```|~~~)[^\n]*$|(?![\s\S]))|`[^`\n]+`)/m;
