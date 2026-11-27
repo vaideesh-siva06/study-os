@@ -1,21 +1,26 @@
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, type Content, type Part, type Tool } from "firebase/ai";
 import { app } from "@/lib/firebase";
+import { GUIDE_EDIT_TEMPLATE, parseEditedGuide, FLASHCARD_JSON, FLASHCARD_TEMPLATE, GUIDE_TEMPLATE, QUIZ_DEFAULT_RANGE, QUIZ_JSON, QUIZ_TEMPLATE, formatGuide, formatQuiz, formatSet, parseFlashcards, parseGuide, parseQuiz, requestedQuestionCount, sourcesFromContext, studyKind, type StudyKind } from "@/lib/studygen";
 
 /**
  * Cloud Gemini through Firebase AI Logic: the FIRST model tried for chat, including questions about images (Gemini is multimodal)
  * and time-sensitive questions (Google Search grounding). Returns null when it shouldn't or couldn't answer, and the caller then
  * falls through to Gemini Nano and finally the Ollama-backed /api/tutor route.
- * Anything that needs the student's materials or a generated study artifact (flashcards, quiz, guide, video) always goes to the server.
+ * Flashcards, quizzes and study guides are also written by Gemini (from excerpts fetched via /api/tutor/context); if Gemini fails at any point,
+ * the request is replayed against /api/tutor so the Ollama agents produce it. Videos always go to the server.
  * Models, tried in order (all work without billing): NEXT_PUBLIC_GEMINI_MODEL if set, then gemini-4-hydrogen, then gemini-3.8-flash.
  * Billing-required models (gemini-4-neon, gemini-4-carbon) can be chosen via NEXT_PUBLIC_GEMINI_MODEL.
  */
 type Msg = { role: "user" | "ai"; text: string; images?: string[] };
 
-const MODELS = [...new Set([process.env.NEXT_PUBLIC_GEMINI_MODEL, "gemini-4-hydrogen", "gemini-3.8-flash"].filter((m): m is string => Boolean(m)))];
+export const MODELS = [...new Set([process.env.NEXT_PUBLIC_GEMINI_MODEL, "gemini-4-hydrogen", "gemini-3.8-flash"].filter((m): m is string => Boolean(m)))];
 
-/** Needs the student's materials or an artifact only the server can make. */
-const SERVER_ONLY =
-  /\b(flash\s?cards?|study cards?|quiz|practice (test|exam)|multiple[- ]choice|study guide|cheat sheet|summar(y|ize|ise)|outline|videos?|animat\w*|clips?)\b|\b(my|the|uploaded|attached)\s+(notes?|files?|materials?|slides?|lectures?|pdfs?|documents?|textbook|syllabus|readings?)\b/i;
+/** Generated study items (saved to the student's pages or rendered to video) only the server can make. */
+const SERVER_ONLY = /\b(flash\s?cards?|study cards?|quiz|practice (test|exam)|multiple[- ]choice|study guide|cheat sheet|outline|videos?|animat\w*|clips?)\b/i;
+
+/** About the student's uploaded materials: excerpts are fetched from the server (/api/tutor/context) and given to Gemini. */
+const NEEDS_MATERIALS =
+  /\b(summar(y|ize|ise)|recap)\b|\b(my|the|uploaded|attached)\s+(notes?|files?|materials?|slides?|lectures?|pdfs?|documents?|textbook|syllabus|readings?)\b|\blecture\s*\d+\b/i;
 
 /** Time-sensitive: let Gemini use Google Search grounding. */
 const NEEDS_WEB =
@@ -38,9 +43,102 @@ function imagePart(url: string): Part | null {
   return m ? { type: "inlineData", inlineData: { mimeType: m[1], data: m[2] } } : null;
 }
 
+/**
+ * Circuit breaker: when cloud Gemini fails for a reason that will repeat (not signed in / API key / App Check / API not enabled, or it just
+ * hangs), skip it for a few minutes so requests go straight to the fallbacks instead of waiting on a doomed call every time.
+ */
+let cloudDownUntil = 0;
+const FIRST_CHUNK_MS = 45000;
+const configError = (e: unknown) => /\b(401|403)\b|unauthor|permission|api key|app ?check|not enabled|has not been used|PERMISSION_DENIED|UNAUTHENTICATED/i.test(String((e as Error)?.message ?? e));
+const markDown = (e: unknown, timedOut = false) => { if (timedOut || configError(e)) { cloudDownUntil = Date.now() + 5 * 60_000; console.warn("Cloud Gemini paused for 5 minutes; using fallbacks."); } };
+
+const NDJSON = { "Content-Type": "application/x-ndjson" };
+
+/** Replays the request against the Ollama-backed server and relays its event stream. */
+async function relayToServer(c: ReadableStreamDefaultController<Uint8Array>, history: Msg[], voice: boolean, signal: AbortSignal) {
+  const res = await fetch("/api/tutor", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: history, voice }), signal });
+  if (!res.ok || !res.body) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.error || "Request failed");
+  }
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    c.enqueue(value);
+  }
+}
+
+/** Flashcards / quiz / study guide written by Gemini, with the same result event the server sends (the page saves it). Falls back to Ollama on any failure. */
+function generateStudyItem(kind: StudyKind, history: Msg[], voice: boolean, signal: AbortSignal): Response {
+  const request = history[history.length - 1].text;
+  const enc = new TextEncoder();
+  const line = (o: object) => enc.encode(JSON.stringify(o) + "\n");
+  const label = { flashcards: "Creating flashcards", quiz: "Writing a practice quiz", guide: "Writing a study guide" }[kind];
+  const body = new ReadableStream<Uint8Array>({
+    async start(c) {
+      try {
+        try {
+          c.enqueue(line({ type: "status", text: "Searching your materials" }));
+          const cr = await fetch("/api/tutor/context", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: request, kind }), signal });
+          if (!cr.ok) throw new Error(`context ${cr.status}`);
+          const { context, sources } = (await cr.json()) as { context: string; sources: string[] };
+          if (sources.length) sources.forEach((f) => c.enqueue(line({ type: "status", text: `Reading ${f}` })));
+          else c.enqueue(line({ type: "status", text: "Nothing relevant in your materials, using general knowledge" }));
+
+          const wanted = kind === "quiz" ? requestedQuestionCount(request) : null;
+          const countRule = wanted ? `The student asked for exactly ${wanted} question${wanted === 1 ? "" : "s"}. Write exactly ${wanted}: no more, no fewer.` : `Make ${QUIZ_DEFAULT_RANGE} questions.`;
+          const template = kind === "flashcards" ? FLASHCARD_TEMPLATE + "\n\n" + FLASHCARD_JSON : kind === "quiz" ? QUIZ_TEMPLATE.replace("{COUNT_RULE}", countRule) + "\n\n" + QUIZ_JSON : GUIDE_TEMPLATE;
+          const system = template + (context || "\n\n(No relevant excerpts were found in the student's materials.)");
+
+          c.enqueue(line({ type: "status", text: label }));
+          let lastError: unknown;
+          for (const name of MODELS) {
+            try {
+              const model = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), {
+                mode: InferenceMode.ONLY_IN_CLOUD,
+                inCloudParams: { model: name, systemInstruction: system, generationConfig: kind === "guide" ? { maxOutputTokens: 16384, temperature: 0.3 } : { responseMimeType: "application/json", temperature: 0.3 } },
+              });
+              const out = await model.generateContent({ contents: [{ role: "user", parts: [{ type: "text", text: `Student request: ${request}` }] }] }, { signal });
+              const raw = out.response.text();
+              const srcLine = sources.length ? `\n\n**Sources:** ${sources.join(", ")}` : "";
+              c.enqueue(line({ type: "model", name: `${name} (Firebase AI Logic)` }));
+              if (kind === "flashcards") { const set = parseFlashcards(raw); c.enqueue(line({ type: "result", kind, text: formatSet(set) + srcLine, set })); }
+              else if (kind === "quiz") { const quiz = parseQuiz(raw, wanted); c.enqueue(line({ type: "result", kind, text: formatQuiz(quiz) + srcLine, quiz })); }
+              else { const guide = parseGuide(raw, context); c.enqueue(line({ type: "result", kind, text: formatGuide(guide), guide })); }
+              c.close();
+              return;
+            } catch (e) {
+              if (signal.aborted) throw e;
+              console.warn(`Gemini ${kind} with ${name} failed:`, e);
+              lastError = e;
+              if (configError(e)) { markDown(e); break; }
+            }
+          }
+          throw lastError ?? new Error("No Gemini model available");
+        } catch (e) {
+          if (signal.aborted) throw e;
+          console.warn(`Gemini could not make the ${kind}; falling back to Ollama:`, e);
+          c.enqueue(line({ type: "status", text: "Gemini unavailable, using the local model" }));
+          await relayToServer(c, history, voice, signal);
+        }
+      } catch (e) {
+        if (!signal.aborted) c.enqueue(line({ type: "error", error: (e as Error).message || "Could not generate it" }));
+      }
+      try { c.close(); } catch {}
+    },
+  });
+  return new Response(body, { headers: NDJSON });
+}
+
 export async function tryGemini(history: Msg[], voice: boolean, signal: AbortSignal): Promise<Response | null> {
   const last = history[history.length - 1];
   if (!last || (!last.text.trim() && !last.images?.length)) return null;
+  if (Date.now() < cloudDownUntil) return null;
+  if (!voice && !last.images?.length) {
+    const kind = studyKind(last.text);
+    if (kind) return generateStudyItem(kind, history, voice, signal);
+  }
   if (SERVER_ONLY.test(last.text)) return null;
   try {
     const recent = history.slice(-20);
@@ -57,6 +155,15 @@ export async function tryGemini(history: Msg[], voice: boolean, signal: AbortSig
     });
     while (contents.length && contents[0].role !== "user") contents.shift(); // Gemini requires the first turn to be the user's
 
+    // Materials: retrieve excerpts server-side (the index lives there), then let Gemini answer from them.
+    let context = "";
+    let sources: string[] = [];
+    if (NEEDS_MATERIALS.test(last.text)) {
+      const res = await fetch("/api/tutor/context", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: last.text }), signal });
+      if (!res.ok) return null;
+      ({ context, sources } = (await res.json()) as { context: string; sources: string[] });
+    }
+
     const web = !voice && NEEDS_WEB.test(last.text);
     const tools: Tool[] | undefined = web ? [{ googleSearch: {} }] : undefined;
     let GEMINI_MODEL = MODELS[0];
@@ -67,11 +174,25 @@ export async function tryGemini(history: Msg[], voice: boolean, signal: AbortSig
       try {
         const model = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), { // Gemini Developer API backend
           mode: InferenceMode.ONLY_IN_CLOUD,
-          inCloudParams: { model: name, systemInstruction: SYSTEM + (voice ? VOICE : ""), ...(tools ? { tools } : {}) },
+          inCloudParams: { model: name, systemInstruction: SYSTEM + (voice ? VOICE : "") + context, ...(tools ? { tools } : {}) },
         });
-        const { stream } = await model.generateContentStream({ contents }, { signal });
-        it = stream[Symbol.asyncIterator]();
-        first = await it.next(); // if this throws (unknown model, quota, App Check, network), nothing was shown yet, so try the next model
+        // Give up on a model that hasn't produced anything after FIRST_CHUNK_MS.
+        const attempt = new AbortController();
+        const relay = () => attempt.abort();
+        signal.addEventListener("abort", relay);
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; attempt.abort(); }, FIRST_CHUNK_MS);
+        try {
+          const { stream } = await model.generateContentStream({ contents }, { signal: attempt.signal });
+          it = stream[Symbol.asyncIterator]();
+          first = await it.next(); // if this throws (unknown model, quota, App Check, network), nothing was shown yet, so try the next model
+        } catch (err) {
+          if (timedOut) throw Object.assign(new Error("Gemini timed out"), { timedOut: true });
+          throw err;
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", relay);
+        }
         GEMINI_MODEL = name;
         lastError = undefined;
         break;
@@ -79,6 +200,7 @@ export async function tryGemini(history: Msg[], voice: boolean, signal: AbortSig
         if (signal.aborted) throw e;
         console.warn(`Gemini model ${name} failed:`, e);
         lastError = e;
+        if ((e as { timedOut?: boolean }).timedOut || configError(e)) { markDown(e, Boolean((e as { timedOut?: boolean }).timedOut)); break; } // the next model would fail the same way
       }
     }
     if (lastError) throw lastError;
@@ -90,12 +212,17 @@ export async function tryGemini(history: Msg[], voice: boolean, signal: AbortSig
         try {
           c.enqueue(line({ type: "model", name: `${GEMINI_MODEL} (Firebase AI Logic)` }));
           c.enqueue(line({ type: "status", text: web ? `Answering with ${GEMINI_MODEL} and Google Search` : `Answering with ${GEMINI_MODEL}` }));
+          if (sources.length) sources.forEach((f) => c.enqueue(line({ type: "status", text: `Reading ${f}` })));
           let r = first;
+          let reply = "";
           while (!r.done) {
             const t = r.value.text();
-            if (t) c.enqueue(line({ type: "delta", text: t }));
+            if (t) { reply += t; c.enqueue(line({ type: "delta", text: t })); }
             r = await it.next();
           }
+          // List a source only if the answer actually refers to it.
+          const used = sources.filter((f) => reply.toLowerCase().includes(f.toLowerCase()));
+          if (!voice && used.length) c.enqueue(line({ type: "delta", text: `\n\n**Sources:** ${used.join(", ")}` }));
         } catch (e) {
           if (!signal.aborted) c.enqueue(line({ type: "error", error: (e as Error).message || "Gemini failed" }));
         }
@@ -108,4 +235,58 @@ export async function tryGemini(history: Msg[], voice: boolean, signal: AbortSig
     console.warn("Cloud Gemini unavailable, falling back:", e);
     return null;
   }
+}
+
+/**
+ * Edits a study guide with AI: cloud Gemini first, then the Ollama-backed /api/guides/edit. Returns the full revised guide text
+ * and the model that wrote it; the caller shows it as a proposal the student can accept or discard.
+ */
+export async function editGuideWithAI(guide: { title: string; content: string }, instruction: string, signal?: AbortSignal): Promise<{ content: string; model: string }> {
+  // Excerpts from the student's files are only worth the (embedding) lookup when the instruction mentions them; it's also time-boxed.
+  let context = "";
+  if (/\b(notes?|files?|materials?|slides?|lectures?|pdfs?|documents?|textbook|syllabus|readings?|uploaded|from my)\b/i.test(instruction)) {
+    try {
+      const cr = await fetch("/api/tutor/context", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: `${guide.title} ${instruction}` }), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000) });
+      if (cr.ok) context = ((await cr.json()) as { context: string }).context;
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
+  }
+  for (const name of Date.now() < cloudDownUntil ? [] : MODELS) {
+    try {
+      const model = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), {
+        mode: InferenceMode.ONLY_IN_CLOUD,
+        inCloudParams: { model: name, systemInstruction: GUIDE_EDIT_TEMPLATE + context, generationConfig: { maxOutputTokens: 16384, temperature: 0.3 } },
+      });
+      // Streamed and time-boxed: a model that hasn't started answering after FIRST_CHUNK_MS is abandoned.
+      const attempt = new AbortController();
+      const relay = () => attempt.abort();
+      signal?.addEventListener("abort", relay);
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => { timedOut = true; attempt.abort(); }, FIRST_CHUNK_MS);
+      let raw = "";
+      try {
+        const { stream } = await model.generateContentStream({ contents: [{ role: "user", parts: [{ type: "text", text: `Guide title: ${guide.title}\n\nCURRENT GUIDE:\n${guide.content}\n\nINSTRUCTION: ${instruction}` }] }] }, { signal: attempt.signal });
+        for await (const chunk of stream) {
+          if (timer) { clearTimeout(timer); timer = undefined; }
+          raw += chunk.text();
+        }
+      } catch (err) {
+        if (timedOut) throw Object.assign(new Error("Gemini timed out"), { timedOut: true });
+        throw err;
+      } finally {
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", relay);
+      }
+      return { content: parseEditedGuide(raw, guide.content), model: `${name} (Firebase AI Logic)` };
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      console.warn(`Gemini guide edit with ${name} failed:`, e);
+      if ((e as { timedOut?: boolean }).timedOut || configError(e)) { markDown(e, Boolean((e as { timedOut?: boolean }).timedOut)); break; }
+    }
+  }
+  const res = await fetch("/api/guides/edit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...guide, instruction }), signal });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error || "Couldn't edit the guide");
+  return data as { content: string; model: string };
 }

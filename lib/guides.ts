@@ -13,17 +13,41 @@ export type GuideFolder = { id: string; name: string };
 export type Annotation = { id: string; block: number; start: number; end: number; text: string; note: string };
 
 // ── Parsing: the guide text is split into blocks; annotations anchor to (block index, character range) ──
-export type Block = { type: "h" | "li" | "p"; text: string };
+export type Block = { type: "h" | "li" | "p" | "code"; text: string; lang?: string; bold?: [number, number][] }; // text has **bold** markers removed; bold = ranges in text
+
+/** Splits a line into plain text plus the ranges that were wrapped in **double asterisks**. */
+function withBold(raw: string): { text: string; bold?: [number, number][] } {
+  const bold: [number, number][] = [];
+  let text = "";
+  let last = 0;
+  for (const m of raw.matchAll(/\*\*([^*\n]+?)\*\*/g)) {
+    text += raw.slice(last, m.index);
+    bold.push([text.length, text.length + m[1].length]);
+    text += m[1];
+    last = m.index! + m[0].length;
+  }
+  text += raw.slice(last);
+  return bold.length ? { text, bold } : { text };
+}
 
 export function parseGuide(content: string): Block[] {
   const blocks: Block[] = [];
+  let code: { lang: string; lines: string[] } | null = null; // inside a ``` fence
   for (const raw of content.split("\n")) {
+    const fence = /^\s*```\s*([\w+#-]*)/.exec(raw);
+    if (code) {
+      if (fence) { blocks.push({ type: "code", text: code.lines.join("\n"), lang: code.lang || undefined }); code = null; }
+      else code.lines.push(raw);
+      continue;
+    }
+    if (fence) { code = { lang: fence[1], lines: [] }; continue; }
     const line = raw.trim();
     if (!line) continue;
-    if (/^#{1,6}\s+/.test(line)) blocks.push({ type: "h", text: line.replace(/^#{1,6}\s+/, "") });
-    else if (/^[-*•]\s+/.test(line)) blocks.push({ type: "li", text: line.replace(/^[-*•]\s+/, "") });
-    else blocks.push({ type: "p", text: line });
+    if (/^#{1,6}\s+/.test(line)) blocks.push({ type: "h", ...withBold(line.replace(/^#{1,6}\s+/, "")) });
+    else if (/^[-*•]\s+/.test(line)) blocks.push({ type: "li", ...withBold(line.replace(/^[-*•]\s+/, "")) });
+    else blocks.push({ type: "p", ...withBold(line) });
   }
+  if (code) blocks.push({ type: "code", text: code.lines.join("\n"), lang: code.lang || undefined }); // unterminated fence
   return blocks;
 }
 
@@ -61,6 +85,46 @@ export async function listGuides(): Promise<SavedGuide[]> {
 export async function saveGuide(guide: GuideData, folderId?: string): Promise<SavedGuide> {
   const ref = await addDoc(await guidesRef(), { ...guide, createdAt: serverTimestamp(), ...(folderId ? { folderId } : {}) });
   return { id: ref.id, ...guide, folderId };
+}
+
+/** Replace a guide's text (manual edit). */
+export async function updateGuideContent(id: string, content: string) {
+  await updateDoc(doc(await guidesRef(), id), { content });
+}
+
+/**
+ * After a manual edit, highlights are re-attached by finding their quoted text in the new blocks (nearest to where they were,
+ * preferring the same block). Highlights whose text no longer exists, or that now overlap another, are returned in `removed`.
+ */
+export function reanchorAnnotations(notes: Annotation[], blocks: Block[]): { kept: Annotation[]; removed: Annotation[] } {
+  const kept: Annotation[] = [];
+  const removed: Annotation[] = [];
+  for (const n of [...notes].sort((a, b) => a.block - b.block || a.start - b.start)) {
+    let best: { block: number; start: number; dist: number } | null = null;
+    blocks.forEach((b, i) => {
+      if (b.type === "code") return; // highlights never attach to code
+      for (let at = b.text.indexOf(n.text); at >= 0; at = b.text.indexOf(n.text, at + 1)) {
+        const dist = Math.abs(i - n.block) * 100000 + Math.abs(at - n.start);
+        if (!best || dist < best.dist) best = { block: i, start: at, dist };
+      }
+    });
+    const hit = best as { block: number; start: number } | null;
+    if (!hit || !n.text.trim() || kept.some((k) => k.block === hit.block && hit.start < k.end && hit.start + n.text.length > k.start)) removed.push(n);
+    else kept.push({ ...n, block: hit.block, start: hit.start, end: hit.start + n.text.length });
+  }
+  return { kept, removed };
+}
+
+/** Persists the result of reanchorAnnotations: updates moved highlights and deletes the removed ones. */
+export async function applyReanchor(guideId: string, before: Annotation[], kept: Annotation[], removed: Annotation[]) {
+  const col = await annotationsRef(guideId);
+  const batch = writeBatch(db);
+  kept.forEach((k) => {
+    const o = before.find((x) => x.id === k.id);
+    if (o && (o.block !== k.block || o.start !== k.start || o.end !== k.end)) batch.update(doc(col, k.id), { block: k.block, start: k.start, end: k.end });
+  });
+  removed.forEach((r) => batch.delete(doc(col, r.id)));
+  await batch.commit();
 }
 
 /** Change a guide's title. */

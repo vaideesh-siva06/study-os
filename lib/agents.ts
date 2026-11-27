@@ -2,13 +2,11 @@ import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from "@langc
 import { z } from "zod";
 import { createModel, REASONING_ROLES, type AgentRole } from "@/lib/ollama";
 import { retrieve } from "@/lib/rag";
+import { FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, FLASHCARD_TEMPLATE, QUIZ_TEMPLATE, GUIDE_TEMPLATE, QUIZ_MAX_QUESTIONS, QUIZ_DEFAULT_RANGE, requestedQuestionCount, cleanGuide, sourcesFromContext, formatSet, formatQuiz, formatGuide, type Flashcard, type FlashcardSet, type QuizQuestion, type Quiz, type StudyGuide } from "@/lib/studygen";
+export { FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, QUIZ_MAX_QUESTIONS, requestedQuestionCount, sourcesFromContext, formatSet, formatQuiz, formatGuide };
+export type { Flashcard, FlashcardSet, QuizQuestion, Quiz, StudyGuide };
 
 export type Msg = { role: "user" | "ai"; text: string; images?: string[] }; // images: data URLs
-export type Flashcard = { q: string; a: string; source?: string };
-export type FlashcardSet = { title: string; cards: Flashcard[] };
-export type QuizQuestion = { question: string; options: string[]; answerIndex: number; explanation: string; source?: string };
-export type Quiz = { title: string; questions: QuizQuestion[] };
-export type StudyGuide = { title: string; content: string; sources: string[] };
 export type Subject = "math" | "science" | "cs" | "humanities" | "english" | "general";
 export type Route = "general" | "flashcards" | "quiz" | "guide" | "video";
 
@@ -227,7 +225,7 @@ export const isReasoningSubject = (subject: Subject) => REASONING_ROLES.includes
 
 /** Streams a specialist tutor's answer as plain text (reasoning stripped). Voice mode keeps the fast general model so replies stay quick. */
 export async function streamSubjectAgent(subject: Exclude<Subject, "general">, messages: Msg[], context: string, signal?: AbortSignal, onThinking?: () => void): Promise<AsyncGenerator<string>> {
-  const stream = await createModel(subject, subject === "math" || subject === "science" ? 0.3 : 0.4).stream(
+  const stream = await createModel(subject, subject === "math" || subject === "science" ? 0.3 : 0.4, isReasoningSubject(subject) ? {} : { think: false }).stream(
     [new SystemMessage(GENERAL_PROMPT + "\n\n" + SUBJECT_PROMPTS[subject] + "\n\nYou are a specialist, not a restriction: if the student asks something outside your subject, still answer it helpfully (using any web results provided) and never refuse or say you only cover your subject." + context), ...toMessages(messages.slice(-20))],
     { signal },
   );
@@ -260,8 +258,6 @@ export async function describeImages(msg: Msg, signal?: AbortSignal): Promise<st
 }
 
 // ── Flashcard agent ──────────────────────────────────────────────────────────
-/** Number of material chunks the flashcard agent gets (more than chat, since a whole set needs breadth). */
-export const FLASHCARD_CONTEXT_CHUNKS = 10;
 
 /** Output template the flashcard agent must follow (enforced by the schema, explained in the prompt). */
 const flashcardSchema = z.object({
@@ -278,20 +274,6 @@ const flashcardSchema = z.object({
     .max(15),
 });
 
-const FLASHCARD_TEMPLATE = `You create study flashcards from the student's own uploaded materials.
-
-CARD TEMPLATE (every card):
-  Front:  one specific question that makes sense on its own (never say "the document" or "this text").
-  Back:   the answer in 1-2 sentences, with the key term, formula or value stated explicitly.
-  Source: the file name the fact came from (shown in the excerpts as "(file name)"), or "general knowledge".
-
-RULES:
-- Make 6-10 cards unless the student asks for a number (max 15).
-- Build the cards from the excerpts below. Only use facts the excerpts support; do not invent details.
-- If the excerpts do not cover the request, make cards from general knowledge and set Source to "general knowledge".
-- Cover different kinds of knowledge: definitions, formulas/rules, how/why questions, comparisons, and worked examples.
-- One idea per card. No duplicate or near-duplicate cards.
-- The set title is the topic, not a question.`;
 
 export async function runFlashcardAgent(request: string, context: string): Promise<FlashcardSet> {
   const agent = createModel("flashcards", 0.3).withStructuredOutput(flashcardSchema);
@@ -305,41 +287,8 @@ export async function runFlashcardAgent(request: string, context: string): Promi
   };
 }
 
-/** Plain-text rendering of a set for the chat window. */
-export function formatSet(set: FlashcardSet) {
-  return (
-    `I made a flashcard set: ${set.title} (${set.cards.length} cards)\n\n` +
-    set.cards.map((c, i) => `${i + 1}. Q: ${c.q}\n    A: ${c.a}${c.source ? `\n    (${c.source})` : ""}`).join("\n\n")
-  );
-}
 
 // ── Quiz agent ───────────────────────────────────────────────────────────────
-export const QUIZ_MAX_QUESTIONS = 30;
-const QUIZ_DEFAULT_RANGE = "5-8";
-
-const NUMBER_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30 };
-const NOT_A_COUNT = /^(chapters?|ch|sections?|lectures?|weeks?|units?|parts?|pages?|pg|problems?|questions?|slides?|modules?|lessons?|exercises?|hw|homework|exam|test|quiz|number|no|#)$/i;
-
-/** How many questions the student asked for ("10 questions", "a twelve-question quiz", "quiz of 20"), or null. Capped at QUIZ_MAX_QUESTIONS. */
-export function requestedQuestionCount(request: string): number | null {
-  const num = "(\\d{1,3}|" + Object.keys(NUMBER_WORDS).join("|") + ")";
-  const filler = "(?:(?:multiple[- ]choice|practice|quiz|mcq|short|hard|easy|different|more|extra|new)[- ]+)*";
-  const patterns = [
-    new RegExp(`\\b${num}[- ]+${filler}(?:questions?|qs?|mcqs?)\\b`, "gi"), // "10 questions", "a 10-question quiz", "ten multiple choice questions"
-    new RegExp(`\\b(?:quiz|test)\\s+(?:with|of|containing|that has|having|has)\\s+${num}\\b`, "gi"), // "quiz with 10"
-    new RegExp(`\\b(?:make|give|create|write|generate|build)(?:\\s+me)?(?:\\s+a)?\\s+${num}[- ]+(?:question|q)\\b`, "gi"),
-  ];
-  for (const re of patterns) {
-    for (const m of request.matchAll(re)) {
-      const before = request.slice(0, m.index).trimEnd().split(/\s+/).pop() ?? "";
-      if (NOT_A_COUNT.test(before)) continue; // "chapter 5 questions" is a chapter, not a count
-      const raw = m[1].toLowerCase();
-      const n = /^\d+$/.test(raw) ? Number(raw) : NUMBER_WORDS[raw];
-      if (n >= 1) return Math.min(n, QUIZ_MAX_QUESTIONS);
-    }
-  }
-  return null;
-}
 
 const quizSchema = z.object({
   title: z.string().describe('Short topic name for the quiz, e.g. "Transmission Lines" (NOT a question)'),
@@ -357,21 +306,6 @@ const quizSchema = z.object({
     .max(QUIZ_MAX_QUESTIONS),
 });
 
-const QUIZ_TEMPLATE = `You create practice quizzes from the student's own uploaded materials.
-
-QUESTION TEMPLATE (every question):
-  Question:    a specific multiple-choice question that makes sense on its own (never say "the document" or "this text").
-  Options:     exactly 4 choices; exactly one is correct; the wrong ones are plausible, not silly or obviously absurd.
-  Answer:      the index (0-3) of the correct option. Spread correct answers across positions.
-  Explanation: 1-2 sentences on why the answer is correct.
-  Source:      the file name the question came from (shown in the excerpts as "(file name)"), or "general knowledge".
-
-RULES:
-- QUESTION COUNT: {COUNT_RULE}
-- Build questions from the excerpts below. Only use facts the excerpts support; do not invent details.
-- If the excerpts do not cover the request, write questions from general knowledge and set Source to "general knowledge".
-- Mix recall, understanding and application questions. No duplicate or near-duplicate questions.
-- The quiz title is the topic, not a question.`;
 
 const mapQuestions = (qs: z.infer<typeof quizSchema>["questions"]): QuizQuestion[] =>
   qs.map((q) => ({
@@ -412,71 +346,11 @@ export async function runQuizAgent(request: string, context: string): Promise<Qu
   return { title: out.title.trim() || "Practice Quiz", questions };
 }
 
-/** Plain-text rendering of a quiz for the chat window (answer key at the end). */
-export function formatQuiz(quiz: Quiz) {
-  const L = "ABCD";
-  return (
-    `I made a practice quiz: ${quiz.title} (${quiz.questions.length} questions)\n\n` +
-    quiz.questions.map((q, i) => `${i + 1}. ${q.question}\n` + q.options.map((o, j) => `    ${L[j]}. ${o}`).join("\n")).join("\n\n") +
-    "\n\nAnswer key: " + quiz.questions.map((q, i) => `${i + 1}${L[q.answerIndex]}`).join(", ")
-  );
-}
 
 // ── Study guide agent ────────────────────────────────────────────────────────
-/** Study guides need broad coverage, so the agent gets more excerpts than chat. */
-export const GUIDE_CONTEXT_CHUNKS = 20;
 
-const GUIDE_TEMPLATE = `You write one complete, continuous study guide from the student's own uploaded materials.
 
-OUTPUT FORMAT (plain text only; use exactly these markers, no bold, no asterisks, no backticks, no markdown tables):
-Line 1:  TITLE: <short topic name, not a question>
-Then the guide itself:
-  - 1-2 paragraphs of overview: what the topic is and why it matters.
-  - Then as many sections as the material needs to be covered thoroughly (there is no length limit). Each section starts with a line "## Section title", then one or two short explanatory sentences,
-    then bullet lines that each start with "- " and state one complete study point (include key formulas, values, rules, examples).
-  - A section "## Key terms" with bullets in the form "- Term: one-sentence definition".
-  - A final section "## Test yourself" with open-ended self-check questions as bullets (no answers); as many as needed to cover the guide.
-  - Separate paragraphs and sections with a blank line.
 
-EXAMPLE OF THE SHAPE (content is only illustrative):
-TITLE: Photosynthesis
-
-Photosynthesis is how plants turn light into chemical energy. It underpins nearly every food chain.
-
-## Light reactions
-They happen in the thylakoid membranes and capture light energy.
-- Chlorophyll absorbs light and splits water, releasing oxygen.
-- The energy is stored as ATP and NADPH.
-
-## Key terms
-- Chlorophyll: the pigment that absorbs light for photosynthesis.
-
-## Test yourself
-- Why do the light reactions need water?
-
-RULES:
-- It must read as a single flowing guide someone could study from start to finish, ordered so earlier ideas support later ones.
-- Build it from the excerpts below. Only use facts the excerpts support; do not invent details.
-- If the excerpts do not cover the request, write from general knowledge.
-- Be complete: cover every important idea in the excerpts, with as much length as that takes. Do not pad, and do not repeat yourself between sections.`;
-
-/** Normalizes model output into the guide's plain-text format (## headings, "- " bullets, no inline markdown). */
-function cleanGuide(text: string) {
-  return text
-    .replace(/\r/g, "")
-    .replace(/\*\*(.+?)\*\*/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .split("\n")
-    .map((l) => l.replace(/^\s*#{1,6}\s+/, "## ").replace(/^\s*[*•]\s+/, "- ").replace(/^\s*\d+[.)]\s+/, "- "))
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-/** File names of the excerpts the model was given (they appear as "[n] (file name)" in the context). */
-export function sourcesFromContext(context: string) {
-  return [...new Set([...context.matchAll(/^\[\d+\] \((.+)\)$/gm)].map((m) => m[1]))];
-}
 
 export async function runGuideAgent(request: string, context: string): Promise<StudyGuide> {
   // Plain text generation (not JSON): models follow a long document format far better this way.
@@ -502,10 +376,6 @@ export async function runGuideAgent(request: string, context: string): Promise<S
   };
 }
 
-/** Plain-text rendering of a guide for the chat window. */
-export function formatGuide(g: StudyGuide) {
-  return `I made a study guide: ${g.title}\n\n${g.content}` + (g.sources.length ? `\n\nSources: ${g.sources.join(", ")}` : "");
-}
 
 // ── Video agent: writes a JSON scene spec that Remotion renders (see lib/video.ts) ──
 const videoPrompt = `You plan short narrated explainer videos for a college student. A video is a list of scenes; each scene shows one slide while a voice reads its "narration".

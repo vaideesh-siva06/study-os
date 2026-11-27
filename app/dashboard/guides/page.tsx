@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useConfirm } from "@/components/ConfirmModal";
-import { FiArrowLeft, FiArrowRight, FiBookOpen, FiEdit2, FiEdit3, FiFolder, FiFolderPlus, FiSend, FiTrash2, FiX } from "react-icons/fi";
+import { FiArrowLeft, FiArrowRight, FiBookOpen, FiCheck, FiZap, FiEdit2, FiEdit3, FiFolder, FiFolderPlus, FiSend, FiTrash2, FiX } from "react-icons/fi";
 import { api, apiError } from "@/lib/api";
+import { editGuideWithAI } from "@/lib/gemini";
 import {
-  addAnnotation, createGuideFolder, deleteAnnotation, deleteGuide, deleteGuideFolder, listAnnotations, listGuideFolders, listGuides, moveGuide, parseGuide, renameGuide, saveGuide, updateAnnotationNote,
+  addAnnotation, applyReanchor, createGuideFolder, deleteAnnotation, deleteGuide, deleteGuideFolder, listAnnotations, listGuideFolders, listGuides, moveGuide, parseGuide, reanchorAnnotations, renameGuide, saveGuide, updateAnnotationNote, updateGuideContent,
   type Annotation, type GuideFolder, type SavedGuide,
 } from "@/lib/guides";
 import FilePicker from "@/components/FilePicker";
@@ -135,6 +136,7 @@ export default function GuidesPage() {
           guide={open}
           onBack={() => setOpenId(null)}
           onDelete={() => remove(open.id)}
+          onContentSaved={(content) => setGuides((g) => g.map((x) => (x.id === open.id ? { ...x, content } : x)))}
         />
         {confirmModal}
       </>
@@ -253,8 +255,37 @@ function offsetIn(blockEl: Element, node: Node, offset: number) {
   return r.toString().length;
 }
 
-function GuideReader({ guide, onBack, onDelete }: { guide: SavedGuide; onBack: () => void; onDelete: () => void }) {
+/** A fenced code block inside a guide (read-only; edit it from "Edit guide"). */
+function CodeView({ code, lang, fresh }: { code: string; lang?: string; fresh?: boolean }) {
+  return (
+    <figure className={`mt-3 overflow-hidden rounded-xl border-2 border-ink ${fresh ? "ring-4 ring-mint/70" : ""}`}>
+      {lang && <figcaption className="border-b-2 border-ink bg-lemon px-3 py-1 font-mono text-[11px] font-bold uppercase">{lang}</figcaption>}
+      <pre className="overflow-x-auto bg-ink p-4 font-mono text-xs leading-relaxed text-paper"><code>{code}</code></pre>
+    </figure>
+  );
+}
+
+/** t.slice(a, b) of a block, with its **bold** ranges rendered as <strong>. */
+function spans(block: { text: string; bold?: [number, number][] }, a: number, b: number): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  let pos = a;
+  for (const [s, e] of block.bold ?? []) {
+    const bs = Math.max(s, a), be = Math.min(e, b);
+    if (be <= bs) continue;
+    if (bs > pos) out.push(block.text.slice(pos, bs));
+    out.push(<strong key={`b${bs}`} className="font-black">{block.text.slice(bs, be)}</strong>);
+    pos = be;
+  }
+  if (pos < b) out.push(block.text.slice(pos, b));
+  return out;
+}
+
+function GuideReader({ guide, onBack, onDelete, onContentSaved }: { guide: SavedGuide; onBack: () => void; onDelete: () => void; onContentSaved: (content: string) => void }) {
+  const [ask, confirmModal] = useConfirm();
   const blocks = parseGuide(guide.content);
+  const [editing, setEditing] = useState(false);
+  const [draftText, setDraftText] = useState("");
+  const [saving, setSaving] = useState(false);
   const [notes, setNotes] = useState<Annotation[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [text, setText] = useState("");
@@ -337,6 +368,68 @@ function GuideReader({ guide, onBack, onDelete }: { guide: SavedGuide; onBack: (
     }
   };
 
+  // ── AI editing: the model proposes a full revision; nothing changes until the student accepts it ──
+  const [aiText, setAiText] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [proposal, setProposal] = useState<{ content: string; model: string; instruction: string } | null>(null);
+
+  const askAi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const instruction = aiText.trim();
+    if (!instruction || aiBusy) return;
+    setAiBusy(true);
+    setMsg("");
+    try {
+      const r = await editGuideWithAI(guide, instruction);
+      if (r.content.trim() === guide.content.trim()) setMsg("The AI didn't change anything. Try rephrasing what you want.");
+      else setProposal({ ...r, instruction });
+    } catch (err) {
+      setMsg((err as Error).message || "Couldn't edit the guide.");
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const proposalBlocks = proposal ? parseGuide(proposal.content) : [];
+  const sig = (b: { text: string; bold?: [number, number][] }) => b.text + "|" + JSON.stringify(b.bold ?? []);
+  const oldSet = new Set(blocks.map(sig));
+  const newSet = new Set(proposalBlocks.map(sig));
+  const added = proposalBlocks.filter((b) => !oldSet.has(sig(b))).length;
+  const removedCount = blocks.filter((b) => !newSet.has(sig(b))).length;
+
+  const startEdit = () => {
+    close();
+    setHover(null);
+    setMsg("");
+    setDraftText(guide.content);
+    setEditing(true);
+  };
+
+  /** Saves the manual edit, re-attaching highlights to their text (and asking first if some would be lost). */
+  const saveEdit = async () => commit(draftText, () => setEditing(false));
+
+  /** Writes new guide text (from the manual editor or an accepted AI edit) and re-attaches highlights. */
+  const commit = async (text: string, done: () => void) => {
+    const content = text.replace(/\r/g, "").trim();
+    if (!content) return setMsg("A study guide can't be empty.");
+    if (content === guide.content.trim()) return done();
+    const { kept, removed } = reanchorAnnotations(notes, parseGuide(content));
+    if (removed.length && !(await ask(`${removed.length} highlight${removed.length === 1 ? "" : "s"} (and ${removed.length === 1 ? "its note" : "their notes"}) will be removed because the highlighted text changed. Save anyway?`))) return;
+    setSaving(true);
+    try {
+      await updateGuideContent(guide.id, content);
+      await applyReanchor(guide.id, notes, kept, removed);
+      setNotes(kept);
+      onContentSaved(content);
+      done();
+      setMsg("");
+    } catch (e) {
+      setMsg(`Couldn't save your edits: ${(e as Error).message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const ordered = [...notes].sort((a, b) => a.block - b.block || a.start - b.start);
 
   // Render one block's text with its highlights as <mark>s.
@@ -347,7 +440,7 @@ function GuideReader({ guide, onBack, onDelete }: { guide: SavedGuide; onBack: (
     let pos = 0;
     marks.forEach((m) => {
       if (m.start < pos) return; // ignore any overlapping leftovers
-      if (m.start > pos) out.push(t.slice(pos, m.start));
+      if (m.start > pos) out.push(...spans(blocks[i], pos, m.start));
       out.push(
         <mark
           key={m.id}
@@ -363,12 +456,12 @@ function GuideReader({ guide, onBack, onDelete }: { guide: SavedGuide; onBack: (
           onMouseLeave={() => setHover(null)}
           className={`cursor-pointer rounded-sm bg-lemon px-0.5 text-ink ${m.note ? "border-b-2 border-dotted border-indigo" : ""}`}
         >
-          {t.slice(m.start, m.end)}
+          {spans(blocks[i], m.start, m.end)}
         </mark>,
       );
       pos = m.end;
     });
-    if (pos < t.length) out.push(t.slice(pos));
+    if (pos < t.length) out.push(...spans(blocks[i], pos, t.length));
     return out;
   };
 
@@ -379,9 +472,66 @@ function GuideReader({ guide, onBack, onDelete }: { guide: SavedGuide; onBack: (
           <button type="button" onClick={onBack} className="inline-flex cursor-pointer items-center gap-2 font-mono text-xs font-bold uppercase text-indigo hover:underline">
             <FiArrowLeft /> All study guides
           </button>
-          <button type="button" onClick={onDelete} className="flex cursor-pointer items-center gap-1.5 font-mono text-xs font-bold uppercase text-coral hover:underline"><FiTrash2 aria-hidden /> Delete guide</button>
+          <div className="flex items-center gap-4">
+            {!editing && <button type="button" onClick={startEdit} className="flex cursor-pointer items-center gap-1.5 font-mono text-xs font-bold uppercase text-indigo hover:underline"><FiEdit2 aria-hidden /> Edit guide</button>}
+            <button type="button" onClick={onDelete} className="flex cursor-pointer items-center gap-1.5 font-mono text-xs font-bold uppercase text-coral hover:underline"><FiTrash2 aria-hidden /> Delete guide</button>
+          </div>
         </div>
+        {confirmModal}
         <PageHeader title={guide.title} subtitle={guide.sources.length ? `From: ${guide.sources.join(", ")}` : "Study guide"} />
+        {editing ? (
+          <div className="space-y-3">
+            <p className="font-mono text-[11px] text-ink/55">Editing. Start a heading with <code>## </code> and a bullet with <code>- </code>; blank lines separate paragraphs; put code between <code>```python</code> and <code>```</code> lines. Highlights stay attached to text you don&apos;t change.</p>
+            {msg && <p role="alert" className="rounded-xl border-2 border-ink bg-coral/30 px-4 py-2 text-sm font-medium">{msg}</p>}
+            <textarea
+              autoFocus
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              aria-label="Study guide text"
+              spellCheck
+              className="min-h-[60vh] w-full resize-y rounded-3xl border-2 border-ink bg-white p-5 font-mono text-sm leading-relaxed shadow-[6px_6px_0_var(--color-ink)] outline-none focus:shadow-[6px_6px_0_var(--color-indigo)]"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => { setEditing(false); setMsg(""); }} disabled={saving} className="cursor-pointer rounded-xl border-2 border-ink bg-white px-4 py-2 text-sm font-bold disabled:opacity-50">Cancel</button>
+              <button type="button" onClick={saveEdit} disabled={saving} className="flex cursor-pointer items-center gap-2 rounded-xl border-2 border-ink bg-indigo px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"><FiCheck aria-hidden /> {saving ? "Saving…" : "Save changes"}</button>
+            </div>
+          </div>
+        ) : (<>
+        <form onSubmit={askAi} className="flex gap-2 rounded-2xl border-2 border-ink bg-white p-2 shadow-[4px_4px_0_var(--color-ink)]">
+          <input
+            value={aiText}
+            onChange={(e) => setAiText(e.target.value)}
+            placeholder="Ask AI to edit this guide, e.g. “add a section on recursion” or “make the key terms shorter”"
+            aria-label="Instruction for the AI editor"
+            disabled={aiBusy || Boolean(proposal)}
+            className="min-w-0 flex-1 bg-transparent px-3 py-2 outline-none placeholder:text-ink/40 disabled:opacity-60"
+          />
+          <button type="submit" disabled={!aiText.trim() || aiBusy || Boolean(proposal)} className="flex cursor-pointer items-center gap-2 rounded-xl border-2 border-ink bg-indigo px-4 py-2 font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
+            {aiBusy ? <><SpinningStar className="text-lemon" />Editing…</> : <>Edit with AI <FiZap aria-hidden /></>}
+          </button>
+        </form>
+        {proposal && (
+          <section aria-label="Proposed edit" className="space-y-3 rounded-3xl border-2 border-ink bg-mint/40 p-5 shadow-[6px_6px_0_var(--color-ink)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm"><strong>Proposed edit:</strong> “{proposal.instruction}” <span className="font-mono text-xs text-ink/60">· {added} line{added === 1 ? "" : "s"} added or changed, {removedCount} removed · {proposal.model}</span></p>
+              <span className="flex gap-2">
+                <button type="button" onClick={() => setProposal(null)} disabled={saving} className="cursor-pointer rounded-xl border-2 border-ink bg-white px-4 py-2 text-sm font-bold">Discard</button>
+                <button type="button" disabled={saving} onClick={() => commit(proposal.content, () => { setProposal(null); setAiText(""); })} className="flex cursor-pointer items-center gap-2 rounded-xl border-2 border-ink bg-indigo px-4 py-2 text-sm font-bold text-white disabled:opacity-50"><FiCheck aria-hidden /> {saving ? "Saving…" : "Accept"}</button>
+              </span>
+            </div>
+            <article className="rounded-2xl border-2 border-ink bg-white p-5">
+              {proposalBlocks.map((b, i) => {
+                const fresh = !oldSet.has(sig(b));
+                const cls = fresh ? "rounded bg-mint/70 px-1" : "";
+                if (b.type === "code") return <CodeView key={i} code={b.text} lang={b.lang} fresh={fresh} />;
+                return b.type === "h" ? <h2 key={i} className={`mt-6 font-serif text-xl font-black first:mt-0 ${cls}`}>{spans(b, 0, b.text.length)}</h2>
+                  : b.type === "li" ? <p key={i} className="mt-2 flex gap-2 leading-relaxed"><span aria-hidden className="select-none text-indigo">•</span><span className={cls}>{spans(b, 0, b.text.length)}</span></p>
+                  : <p key={i} className={`mt-3 leading-relaxed ${cls}`}>{spans(b, 0, b.text.length)}</p>;
+              })}
+            </article>
+            <p className="font-mono text-[11px] text-ink/55">Green lines are new or changed. Nothing is saved until you accept.</p>
+          </section>
+        )}
         <p className="flex items-center gap-2 font-mono text-[11px] text-ink/55"><FiEdit3 aria-hidden /> Select text in a paragraph or bullet to highlight it and add a note. Click a highlight to edit it.</p>
         {msg && <p role="alert" className="rounded-xl border-2 border-ink bg-coral/30 px-4 py-2 text-sm font-medium">{msg}</p>}
 
@@ -389,7 +539,9 @@ function GuideReader({ guide, onBack, onDelete }: { guide: SavedGuide; onBack: (
           <div ref={wrap} onMouseUp={onSelect} onKeyUp={onSelect} className="relative">
             <article className="rounded-3xl border-2 border-ink bg-white p-6 shadow-[6px_6px_0_var(--color-ink)] md:p-8">
               {blocks.map((b, i) =>
-                b.type === "h" ? (
+                b.type === "code" ? (
+                  <CodeView key={i} code={b.text} lang={b.lang} />
+                ) : b.type === "h" ? (
                   <h2 key={i} data-block={i} className="mt-8 font-serif text-2xl font-black first:mt-0">{renderText(i)}</h2>
                 ) : b.type === "li" ? (
                   <p key={i} className="mt-2 flex gap-2 leading-relaxed"><span aria-hidden className="select-none text-indigo">•</span><span data-block={i}>{renderText(i)}</span></p>
@@ -449,6 +601,7 @@ function GuideReader({ guide, onBack, onDelete }: { guide: SavedGuide; onBack: (
             )}
           </aside>
         </div>
+        </>)}
       </div>
     </main>
   );
