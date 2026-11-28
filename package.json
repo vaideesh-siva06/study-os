@@ -22,6 +22,7 @@
     "jose": "^6.2.18",
     "kokoro-js": "^1.2.1",
     "next": "16.4.6",
+    "pptx-preview": "^1.0.7",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-icons": "^5.7.0",

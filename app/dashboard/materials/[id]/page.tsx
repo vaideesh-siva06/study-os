@@ -4,6 +4,7 @@ import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { FiArrowLeft, FiDownload } from "react-icons/fi";
 import { api, apiError } from "@/lib/api";
+import PptxPreview from "@/components/PptxPreview";
 import { formatDate, formatSize, type MaterialItem } from "@/lib/format";
 
 export default function MaterialPreviewPage({ params }: { params: Promise<{ id: string }> }) {
@@ -19,6 +20,8 @@ export default function MaterialPreviewPage({ params }: { params: Promise<{ id: 
       .catch((e) => setError(apiError(e, "Could not load file")));
   }, [id]);
 
+  const isPptx = Boolean(m && (/\.pptx$/i.test(m.name) || m.type === "application/vnd.openxmlformats-officedocument.presentationml.presentation"));
+  const isLegacyPpt = Boolean(m && !isPptx && (/\.ppt$/i.test(m.name) || m.type === "application/vnd.ms-powerpoint"));
   const previewable = m && (m.type === "application/pdf" || m.type.startsWith("image/") || m.type.startsWith("text/"));
 
   return (
@@ -42,7 +45,11 @@ export default function MaterialPreviewPage({ params }: { params: Promise<{ id: 
               </a>
             </div>
 
-            {previewable ? (
+            {isPptx ? (
+              <PptxPreview key={id} src={src} />
+            ) : isLegacyPpt ? (
+              <p className="rounded-2xl border-2 border-dashed border-ink/40 p-8 text-center text-ink/60">Old PowerPoint (.ppt) files can't be previewed here. Save it as .pptx in PowerPoint, or use Download.</p>
+            ) : previewable ? (
               <iframe src={src} title={m.name} className="h-[75vh] w-full rounded-2xl border-2 border-ink bg-white shadow-[6px_6px_0_var(--color-ink)]" />
             ) : (
               <p className="rounded-2xl border-2 border-dashed border-ink/40 p-8 text-center text-ink/60">No preview available for this file type. Use Download to open it.</p>

@@ -115,6 +115,11 @@ async function deleteWhere(column: "material_id" | "user_id", value: string) {
 }
 
 export const removeIndex = (id: string) => deleteWhere("material_id", id);
+export async function removeIndexMany(ids: string[]) {
+  if (!ids.length) return;
+  const { error } = await supabaseAdmin().from(TABLE).delete().in("material_id", ids);
+  if (error) throw new Error(`Couldn't remove index rows: ${error.message}`);
+}
 export const removeUserIndex = (ownerId: string) => deleteWhere("user_id", ownerId);
 
 export type Retrieved = { source: string; text: string; score: number };

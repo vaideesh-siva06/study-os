@@ -105,6 +105,18 @@ export async function deleteMaterial(ownerId: string, id: string) {
   return true;
 }
 
+/** Deletes several of a user's files at once (one index write). Returns the ids that were deleted. */
+export async function deleteMaterials(ownerId: string, ids: string[]) {
+  const all = await readIndex();
+  const wanted = new Set(ids);
+  const mine = all.filter((x) => x.ownerId === ownerId && wanted.has(x.id));
+  if (!mine.length) return [];
+  await Promise.all(mine.map((m) => store.del(m.storedAs)));
+  const gone = new Set(mine.map((m) => m.id));
+  await writeIndex(all.filter((x) => !gone.has(x.id)));
+  return [...gone];
+}
+
 /** Remove every uploaded file (and index entry) owned by a user. Returns the removed material ids. */
 export async function deleteAllMaterials(ownerId: string) {
   if (!storageConfigured) return []; // nothing can be stored, so there is nothing to delete
