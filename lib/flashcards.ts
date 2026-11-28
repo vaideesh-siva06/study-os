@@ -1,5 +1,6 @@
 import { addDoc, collection, deleteDoc, deleteField, doc, getDocs, orderBy, query, serverTimestamp, updateDoc, writeBatch } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
+import { auth } from "@/lib/firebase";
+import { db } from "@/lib/firestore";
 
 /** Flashcard sets live in Firestore at users/{uid}/flashcardSets/{setId} (see firestore.rules). */
 export type Card = { q: string; a: string; source?: string };

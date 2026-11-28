@@ -1,5 +1,6 @@
 import { doc, getDoc, runTransaction } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
+import { auth } from "@/lib/firebase";
+import { db } from "@/lib/firestore";
 
 /** users/{uid}: { streak, longestStreak, lastVisit: "YYYY-MM-DD" (the user's local date) } */
 const localDate = (d = new Date()) =>

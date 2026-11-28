@@ -1,6 +1,7 @@
 import { EmailAuthProvider, reauthenticateWithCredential, signInWithEmailAndPassword } from "firebase/auth";
 import { collection, deleteDoc, doc, getDocs, writeBatch } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
+import { auth } from "@/lib/firebase";
+import { db } from "@/lib/firestore";
 
 const SUBCOLLECTIONS = ["flashcardFolders", "flashcardSets", "quizAttempts", "quizzes", "chats", "studyGuides"];
 

@@ -1,5 +1,6 @@
 import { collection, deleteDoc, doc, getDoc, getDocs, orderBy, query, serverTimestamp, setDoc, Timestamp } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
+import { auth } from "@/lib/firebase";
+import { db } from "@/lib/firestore";
 
 /** Tutor chats live in Firestore at users/{uid}/chats/{chatId} (see firestore.rules). */
 export type ChatMessage = { role: "user" | "ai"; text: string; images?: string[]; video?: string; model?: string }; // video: id of a rendered explainer (/api/videos/:id)

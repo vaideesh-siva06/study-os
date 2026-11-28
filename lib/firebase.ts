@@ -1,7 +1,6 @@
 
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
 import { getAnalytics, isSupported } from "firebase/analytics";
 import {
     initializeAppCheck,
@@ -15,7 +14,6 @@ const app = getApps().length > 0
     : initializeApp(firebaseConfig);
 
 const auth = getAuth(app);
-export const db = getFirestore(app);
 
 // App Check (browser only). Must be initialized before any Firebase AI calls so requests carry a token.
 // Env vars (NEXT_PUBLIC_* so they reach the browser):

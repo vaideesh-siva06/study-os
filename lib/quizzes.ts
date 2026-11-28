@@ -1,5 +1,6 @@
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, type Timestamp } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
+import { auth } from "@/lib/firebase";
+import { db } from "@/lib/firestore";
 
 /** Practice quizzes live in Firestore at users/{uid}/quizzes/{quizId} (see firestore.rules). */
 export type Question = { question: string; options: string[]; answerIndex: number; explanation: string; source?: string };
