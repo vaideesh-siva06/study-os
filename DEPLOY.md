@@ -12,7 +12,7 @@ Config: `wrangler.jsonc`.
    ```
    npx wrangler secret put JWT_SECRET          # e.g. the output of: openssl rand -hex 32
    npx wrangler secret put GEMINI_API_KEY      # Gemini embeddings (searching uploaded materials); key from aistudio.google.com/apikey
-   npx wrangler secret put LANGSEARCH_API_KEY  # optional (web search for the tutor)
+   npx wrangler secret put TAVILY_API_KEY  # optional (web search for the tutor)
    ```
 4. **File storage: Supabase Storage (required, development and production).** Create a **private** bucket (Supabase dashboard > Storage). Put the project URL and bucket name in
    `wrangler.jsonc` > `vars` (`SUPABASE_URL`, `SUPABASE_BUCKET`), create a **secret** API key (`sb_secret_…`, Project Settings > API Keys) and set it as a secret. It is server-only and

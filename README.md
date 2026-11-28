@@ -52,7 +52,7 @@ Browser ──► streamChat (lib/gemini.ts)
 
 ## Tech stack
 
-Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS 4 · Firebase (Auth, Firestore, App Check, AI Logic) · Gemini · Supabase (Storage + pgvector) · Ollama via LangChain · pptx-preview · Remotion · Kokoro TTS · LangSearch · Cloudflare Containers
+Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS 4 · Firebase (Auth, Firestore, App Check, AI Logic) · Gemini · Supabase (Storage + pgvector) · Ollama via LangChain · pptx-preview · Remotion · Kokoro TTS · Tavily · Cloudflare Containers
 
 ## Getting started
 
@@ -65,7 +65,7 @@ Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS 4 · Firebase 
 - Optional: [Ollama](https://ollama.com), as the local fallback when Gemini is unavailable
 - Optional: `ffmpeg` and `cd remotion && npm install` for explainer videos (see [`remotion/README.md`](remotion/README.md))
 - Optional: desktop Chrome with Gemini Nano enabled
-- Optional: a [LangSearch](https://langsearch.com) API key for web search
+- Optional: a [Tavily](https://tavily.com) API key for web search
 
 ### Supabase setup
 
@@ -119,7 +119,7 @@ Gemini, storage and server settings:
 | `SUPABASE_SECRET_KEY` | `sb_secret_…` key (server only; legacy `SUPABASE_SERVICE_ROLE_KEY` still read) | none (required) |
 | `JWT_SECRET` | session signing; required in production | dev-only default |
 | `ALLOWED_ORIGINS` | comma-separated origins allowed by API CORS | same-origin only |
-| `LANGSEARCH_API_KEY` | web search (skipped if unset) | none |
+| `TAVILY_API_KEY` | web search (skipped if unset) | none |
 
 Server-side LLM provider (`lib/llm.ts`): production builds use Gemini through the Gemini API (`GEMINI_API_KEY`); `npm run dev` uses Ollama. In dev, `LLM_PROVIDER=gemini` switches to Gemini; production ignores `LLM_PROVIDER` and always uses Gemini; `GEMINI_MODEL` and `GEMINI_ROUTER_MODEL` pick the Gemini models.
 
@@ -146,7 +146,7 @@ In desktop Chrome, enable `chrome://flags/#prompt-api-for-gemini-nano` and resta
 
 ## Deploying to Cloudflare
 
-The app ships as a Docker image (`Dockerfile`, Next.js standalone) run by Cloudflare Containers behind a small Worker (`worker/index.ts`, configured in `wrangler.jsonc`). Set the secrets (`JWT_SECRET`, `GEMINI_API_KEY`, `SUPABASE_SECRET_KEY`, optionally `LANGSEARCH_API_KEY`) with `wrangler secret put`, then:
+The app ships as a Docker image (`Dockerfile`, Next.js standalone) run by Cloudflare Containers behind a small Worker (`worker/index.ts`, configured in `wrangler.jsonc`). Set the secrets (`JWT_SECRET`, `GEMINI_API_KEY`, `SUPABASE_SECRET_KEY`, optionally `TAVILY_API_KEY`) with `wrangler secret put`, then:
 
 ```bash
 npm run cf:check    # type-check the Worker

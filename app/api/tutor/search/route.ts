@@ -3,7 +3,7 @@ import { getUid } from "@/lib/materials";
 import { searchWeb, webContext } from "@/lib/websearch";
 import { freshnessFor } from "@/lib/freshness";
 
-/** Web search for the browser's Gemini path (the LangSearch key stays on the server). Body: { query } -> { context, titles } */
+/** Web search for the browser's Gemini path (the Tavily key stays on the server). Body: { query } -> { context, titles } */
 export async function POST(req: NextRequest) {
   const uid = await getUid(req);
   if (!uid) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

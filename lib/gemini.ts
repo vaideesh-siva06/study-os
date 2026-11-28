@@ -55,6 +55,70 @@ const quotaError = (e: unknown) => /\b429\b|quota|rate.?limit|RESOURCE_EXHAUSTED
 const configError = (e: unknown) => !quotaError(e) && /\b(401|403)\b|unauthor|permission|api key|app ?check|not enabled|has not been used|PERMISSION_DENIED|UNAUTHENTICATED/i.test(String((e as Error)?.message ?? e));
 const markDown = (e: unknown, timedOut = false) => { if (timedOut || configError(e)) { cloudDownUntil = Date.now() + 5 * 60_000; console.warn("Cloud Gemini paused for 5 minutes; using fallbacks."); } };
 
+/**
+ * Model health: before searching the student's materials (slow, and wasted if no model can answer), find a Gemini model that actually loads.
+ * A tiny request is sent to each model in MODELS order; the first that answers is used FIRST for the real request, and the result is cached
+ * (working: 5 min, failing: 2 min) so later messages don't pay for the check or retry a dead model. If none loads, the caller skips the
+ * search and goes straight to the fallbacks (Gemini Nano, then the server).
+ */
+const MODEL_OK_MS = 5 * 60_000;
+const MODEL_BAD_MS = 2 * 60_000;
+const PROBE_MS = 12_000;
+const modelHealth = new Map<string, { ok: boolean; until: number }>();
+let resolving: Promise<string | null> | null = null;
+const setHealth = (name: string, ok: boolean) => modelHealth.set(name, { ok, until: Date.now() + (ok ? MODEL_OK_MS : MODEL_BAD_MS) });
+
+/** A model confirmed working recently (no network call), or null. */
+function cachedModel(): string | null {
+  const now = Date.now();
+  return MODELS.find((m) => { const h = modelHealth.get(m); return h?.ok && h.until > now; }) ?? null;
+}
+
+/** MODELS with the confirmed-working one first and recently failed ones last. */
+function modelOrder(preferred: string | null): string[] {
+  const now = Date.now();
+  const bad = (m: string) => { const h = modelHealth.get(m); return Boolean(h && !h.ok && h.until > now); };
+  return [...(preferred ? [preferred] : []), ...MODELS.filter((m) => m !== preferred && !bad(m)), ...MODELS.filter((m) => m !== preferred && bad(m))];
+}
+
+async function probeModel(name: string): Promise<void> {
+  const attempt = new AbortController();
+  const timer = setTimeout(() => attempt.abort(), PROBE_MS);
+  try {
+    const model = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), { mode: InferenceMode.ONLY_IN_CLOUD, inCloudParams: { model: name, generationConfig: { maxOutputTokens: 8 } } });
+    await model.generateContent({ contents: [{ role: "user", parts: [{ type: "text", text: "ping" }] }] }, { signal: attempt.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The first Gemini model that loads, or null when none does (then use the fallbacks). Concurrent callers share one check. */
+function resolveModel(): Promise<string | null> {
+  if (Date.now() < cloudDownUntil) return Promise.resolve(null);
+  const hit = cachedModel();
+  if (hit) return Promise.resolve(hit);
+  return (resolving ??= (async () => {
+    try {
+      for (const name of modelOrder(null)) {
+        const h = modelHealth.get(name);
+        if (h && !h.ok && h.until > Date.now()) continue; // failed recently: don't retry yet
+        try {
+          await probeModel(name);
+          setHealth(name, true);
+          return name;
+        } catch (e) {
+          console.warn(`Gemini model ${name} didn't load:`, (e as Error)?.message ?? e);
+          setHealth(name, false);
+          if (configError(e)) { markDown(e); return null; } // sign-in / key / App Check problems hit every model alike
+        }
+      }
+      return null;
+    } finally {
+      resolving = null;
+    }
+  })());
+}
+
 const NDJSON = { "Content-Type": "application/x-ndjson" };
 
 /** Replays the request against the Ollama-backed server and relays its event stream. */
@@ -82,6 +146,9 @@ function generateStudyItem(kind: StudyKind, history: Msg[], voice: boolean, sign
     async start(c) {
       try {
         try {
+          let preferred = cachedModel();
+          if (!preferred) { c.enqueue(line({ type: "status", text: "Checking the model" })); preferred = await resolveModel(); }
+          if (!preferred) throw new Error("No Gemini model available"); // skip the search; fall back below
           c.enqueue(line({ type: "status", text: "Searching your materials" }));
           const cr = await fetch("/api/tutor/context", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: request, kind }), signal });
           if (!cr.ok) throw new Error(`context ${cr.status}`);
@@ -96,7 +163,7 @@ function generateStudyItem(kind: StudyKind, history: Msg[], voice: boolean, sign
 
           c.enqueue(line({ type: "status", text: label }));
           let lastError: unknown;
-          for (const name of MODELS) {
+          for (const name of modelOrder(preferred)) {
             try {
               const model = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), {
                 mode: InferenceMode.ONLY_IN_CLOUD,
@@ -104,6 +171,7 @@ function generateStudyItem(kind: StudyKind, history: Msg[], voice: boolean, sign
               });
               const out = await model.generateContent({ contents: [{ role: "user", parts: [{ type: "text", text: `Student request: ${request}` }] }] }, { signal });
               const raw = out.response.text();
+              setHealth(name, true);
               const srcLine = sources.length ? `\n\n**Sources:** ${sources.join(", ")}` : "";
               c.enqueue(line({ type: "model", name: `${name} (Firebase AI Logic)` }));
               if (kind === "flashcards") { const set = parseFlashcards(raw); c.enqueue(line({ type: "result", kind, text: formatSet(set) + srcLine, set })); }
@@ -115,6 +183,7 @@ function generateStudyItem(kind: StudyKind, history: Msg[], voice: boolean, sign
               if (signal.aborted) throw e;
               console.warn(`Gemini ${kind} with ${name} failed:`, e);
               lastError = e;
+              if (!configError(e)) setHealth(name, false);
               if (configError(e)) { markDown(e); break; }
             }
           }
@@ -176,6 +245,11 @@ function streamChat(history: Msg[], voice: boolean, signal: AbortSignal): Respon
           while (contents.length && contents[0].role !== "user") contents.shift(); // Gemini requires the first turn to be the user's
           if (last.images?.length) status("Looking at your image");
 
+          // Make sure a Gemini model actually loads BEFORE searching the student's materials; if none does, skip the search and use the fallbacks.
+          let preferred = cachedModel();
+          if (!preferred) { status("Checking the model"); preferred = await resolveModel(); }
+          if (!preferred) throw new Error("No Gemini model available");
+
           // Materials: retrieve excerpts server-side (the index lives there) and let Gemini answer from them. This runs for almost every message,
           // not just ones that name a file: the question ("Section VI, Frontcourt/Backcourt") may only be answerable from the student's documents,
           // and an irrelevant search simply returns nothing. Greetings are skipped. An explicit request ("summarize lecture 2") must succeed
@@ -198,7 +272,7 @@ function streamChat(history: Msg[], voice: boolean, signal: AbortSignal): Respon
             else status("Nothing relevant in your materials, using general knowledge");
           }
 
-          // Time-sensitive question: search the web ourselves (LangSearch, server-side) so a search really happens, instead of hoping the model decides to.
+          // Time-sensitive question: search the web ourselves (Tavily, server-side) so a search really happens, instead of hoping the model decides to.
           // If that finds nothing, fall back to Gemini's own Google Search tool.
           const web = NEEDS_WEB.test(last.text);
           let webCtx = "";
@@ -221,7 +295,7 @@ function streamChat(history: Msg[], voice: boolean, signal: AbortSignal): Respon
           let first!: IteratorResult<{ text: () => string }>;
           let used = "";
           let lastError: unknown;
-          for (const name of MODELS) {
+          for (const name of modelOrder(preferred)) {
             try {
               status(web && !webCtx ? `Writing the answer with ${name} and Google Search` : `Writing the answer with ${name}`);
               const model = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), { // Gemini Developer API backend
@@ -246,12 +320,14 @@ function streamChat(history: Msg[], voice: boolean, signal: AbortSignal): Respon
                 signal.removeEventListener("abort", relay);
               }
               used = name;
+              setHealth(name, true);
               lastError = undefined;
               break;
             } catch (e) {
               if (signal.aborted) throw e;
               console.warn(`Gemini model ${name} failed:`, e);
               lastError = e;
+              if (!configError(e) && !(e as { timedOut?: boolean }).timedOut) setHealth(name, false);
               if ((e as { timedOut?: boolean }).timedOut || configError(e)) { markDown(e, Boolean((e as { timedOut?: boolean }).timedOut)); break; } // the next model would fail the same way
             }
           }
@@ -312,7 +388,7 @@ export async function editGuideWithAI(guide: { title: string; content: string },
       if (signal?.aborted) throw e;
     }
   }
-  for (const name of Date.now() < cloudDownUntil ? [] : MODELS) {
+  for (const name of Date.now() < cloudDownUntil ? [] : modelOrder(cachedModel())) {
     try {
       const model = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), {
         mode: InferenceMode.ONLY_IN_CLOUD,

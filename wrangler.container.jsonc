@@ -17,7 +17,7 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StudyOS"] }],
 
-  // Non-secret settings. Secrets (npx wrangler secret put <NAME>): JWT_SECRET, GEMINI_API_KEY, SUPABASE_SECRET_KEY, LANGSEARCH_API_KEY
+  // Non-secret settings. Secrets (npx wrangler secret put <NAME>): JWT_SECRET, GEMINI_API_KEY, SUPABASE_SECRET_KEY, TAVILY_API_KEY
   "vars": {
     // Cross-origin callers allowed to use /api (comma-separated exact origins). Empty = same-origin only.
     "ALLOWED_ORIGINS": "",

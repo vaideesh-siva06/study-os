@@ -174,7 +174,7 @@ export async function POST(req: NextRequest) {
         // Only search the student's materials when the question could use them.
         const { context, sources } = searchMaterials ? await gather(question) : { context: "", sources: [] as string[] };
         let webCtx = "";
-        if (searchWeb && process.env.LANGSEARCH_API_KEY) {
+        if (searchWeb && process.env.TAVILY_API_KEY) {
           status("Searching the web");
           const results = await runWebSearch(lastText, 4, req.signal, freshnessFor(lastText));
           webCtx = webContext(results);
