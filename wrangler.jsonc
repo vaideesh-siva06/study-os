@@ -15,7 +15,8 @@
     "SUPABASE_URL": "https://hhvhshcpczjxxqxfcfpc.supabase.co",
     "SUPABASE_BUCKET": "development",
     "JWT_SECRET": "6c34db4e0b3da6b54a41ea5537eeb2b18ce002ee0058d575ea8ce494c7535113",
-    "SUPABASE_SECRET_KEY": "sb_secret_9feAcQ7_9CtzYlzNrISFLQ_0svqOAby"
+    "SUPABASE_SECRET_KEY": "sb_secret_9feAcQ7_9CtzYlzNrISFLQ_0svqOAby",
+    "GEMINI_API_KEY": "AQ.Ab8RN6KNNNfBKwFCsnFU04-l_xFBTrpsNLbJvphAIXZmMHzs8g"
   },
   "observability": { "enabled": true }
 }
