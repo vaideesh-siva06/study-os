@@ -4,6 +4,8 @@ import { tryGemini } from "@/lib/gemini";
 import { tryOnDevice, warmUpOnDevice } from "@/lib/ondevice";
 import { useEffect, useRef, useState } from "react";
 import { useConfirm } from "@/components/ConfirmModal";
+import MicPicker from "@/components/MicPicker";
+import { useMicrophone } from "@/lib/useMicrophone";
 import { FiHeadphones, FiImage, FiMessageSquare, FiMic, FiPlus, FiSend, FiSquare, FiTrash2, FiX } from "react-icons/fi";
 import { saveSet } from "@/lib/flashcards";
 import { saveQuiz } from "@/lib/quizzes";
@@ -66,6 +68,7 @@ export default function TutorPage() {
   const [listening, setListening] = useState(false);
   const [speechOk, setSpeechOk] = useState(false);
   const rec = useRef<any>(null); // eslint-disable-line @typescript-eslint/no-explicit-any
+  const mic = useMicrophone(); // which microphone voice input listens to
   const end = useRef<HTMLDivElement>(null);
   const { user } = useAuth();
 
@@ -93,7 +96,7 @@ export default function TutorPage() {
     return () => rec.current?.stop();
   }, []);
 
-  const toggleMic = () => {
+  const toggleMic = async () => {
     if (listening) {
       rec.current?.stop();
       return;
@@ -113,18 +116,28 @@ export default function TutorPage() {
     };
     r.onerror = (e: { error: string }) => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed") setNotice("Microphone access is blocked. Allow it in your browser settings to use voice input.");
+      else if (e.error === "audio-capture") setNotice("Couldn't use that microphone. Pick another one with the arrow next to the mic button, or use the system default.");
       else if (e.error !== "no-speech" && e.error !== "aborted") setNotice("Voice input stopped unexpectedly.");
     };
     // The words only appear in the box once the user stops listening.
     r.onend = () => {
       setListening(false);
+      mic.release();
       const said = heard.trim();
       if (said) setText((base ? base + " " : "") + said);
     };
     rec.current = r;
     setNotice("");
     setListening(true);
-    r.start();
+    const track = await mic.acquire(setNotice); // the mic chosen in the picker (undefined = system default)
+    try {
+      if (track) r.start(track);
+      else r.start();
+    } catch {
+      setListening(false);
+      mic.release();
+      setNotice("Voice input couldn't start.");
+    }
   };
 
   // ── Voice conversation: listen -> send to the tutor -> speak the reply -> listen again ──
@@ -153,7 +166,7 @@ export default function TutorPage() {
     return window.speechSynthesis.getVoices().sort((a, b) => score(b) - score(a))[0];
   };
 
-  const listenTurn = () => {
+  const listenTurn = async () => {
     if (!voiceOn.current) return;
     const w = window as unknown as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
     const SR = w.SpeechRecognition || w.webkitSpeechRecognition;
@@ -172,6 +185,10 @@ export default function TutorPage() {
         failed = true;
         setNotice("Microphone access is blocked. Allow it in your browser settings to use voice.");
         stopVoice();
+      } else if (e.error === "audio-capture") {
+        failed = true;
+        setNotice("Couldn't use that microphone. Pick another one, or use the system default.");
+        stopVoice();
       }
     };
     r.onend = async () => {
@@ -186,7 +203,9 @@ export default function TutorPage() {
     vrec.current = r;
     setHeardNow("");
     setVoiceState("listening");
-    try { r.start(); } catch { /* already started */ }
+    const track = await mic.acquire(setNotice); // reused across turns while the same mic stays selected
+    if (!voiceOn.current) return;
+    try { if (track) r.start(track); else r.start(); } catch { /* already started */ }
   };
 
   // Optional free, open-source neural voice (Kokoro-82M) that runs in the browser after a one-time download.
@@ -290,6 +309,7 @@ export default function TutorPage() {
   function stopVoice() {
     voiceOn.current = false;
     vrec.current?.stop();
+    mic.release();
     stopSpeech();
     setVoiceOpen(false);
   }
@@ -534,6 +554,7 @@ export default function TutorPage() {
             className={`max-h-40 min-w-0 flex-1 resize-none bg-transparent outline-none ${big ? "py-2 text-lg" : "py-1.5 text-sm"}`}
           />
         )}
+        {speechOk && <MicPicker mic={mic} />}
         {speechOk && (
           <button type="button" onClick={toggleMic} aria-label={listening ? "Stop voice input" : "Speak your message"} aria-pressed={listening} className={`${btn} ${listening ? "animate-pulse bg-coral" : "bg-white"}`}><FiMic /></button>
         )}
@@ -591,6 +612,7 @@ export default function TutorPage() {
             <p className="font-serif text-xl font-black">{voiceState === "listening" ? "Listening…" : voiceState === "thinking" ? "Thinking…" : "Speaking…"}</p>
             <p className="mt-2 min-h-6 max-w-md text-sm text-white/70">{voiceState === "listening" ? heardNow : voiceState === "speaking" ? "Tap the circle to interrupt" : ""}</p>
           </div>
+          <MicPicker mic={mic} variant="inline" />
           <button type="button" onClick={toggleHq} aria-pressed={hq} className="cursor-pointer text-xs text-white/70 underline-offset-2 hover:underline">
             {hq ? "✓ " : ""}Natural voice (free, runs on your device){hq && hqStatus === "loading" ? ` — downloading ${hqPct}%` : ""}{hqStatus === "failed" ? " (couldn't load, using the standard voice)" : ""}
           </button>
