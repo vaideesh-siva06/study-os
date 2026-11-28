@@ -1,36 +1,67 @@
-import { promises as fs } from "fs";
-import path from "path";
 import { OllamaEmbeddings } from "@langchain/ollama";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { extractText, getDocumentProxy } from "unpdf";
-import * as lancedb from "@lancedb/lancedb";
 import type { Material } from "@/lib/materials";
+import { supabaseAdmin } from "@/lib/storage";
 
 /**
- * Local RAG: extract text -> chunk -> embed with Ollama -> store in an embedded LanceDB table
- * at storage/lancedb (no server needed). Searches are filtered per user in the query itself.
+ * RAG: extract text -> chunk -> embed -> store in Supabase Postgres with pgvector (table document_chunks, see supabase/schema.sql).
+ * Searches are filtered per user (user_id) inside the SQL function match_document_chunks.
+ *
+ * Embeddings come from Gemini (GEMINI_API_KEY, model GEMINI_EMBED_MODEL) first, with Ollama as the backup.
+ * Vectors from different models can't be compared, so every row records which model made it (metadata.provider); a search embeds the
+ * question with each model that has rows for the user and merges the results. Both default to 768 dimensions, matching the column.
  */
-const DB_DIR = path.join(process.cwd(), "storage", "lancedb");
-const TABLE = "chunks";
 const TOP_K = 4;
-const MIN_SCORE = 0.3; // cosine similarity; below this a chunk isn't considered relevant
 
-type Row = { id: string; ownerId: string; materialId: string; source: string; text: string; vector: number[] };
+const TABLE = "document_chunks";
 
-const sql = (v: string) => `'${v.replace(/'/g, "''")}'`;
+// ── Embedding providers ──────────────────────────────────────────────────────
+type Provider = {
+  id: "gemini" | "ollama";
+  tag: string; // stored in metadata.provider: identifies the embedding model and size
+  minScore: number; // cosine similarity below which a chunk isn't considered relevant (scales differ between models)
+  embedDocuments(texts: string[]): Promise<number[][]>;
+  embedQuery(text: string): Promise<number[]>;
+};
 
-async function openTable(create?: Row[]) {
-  await fs.mkdir(DB_DIR, { recursive: true });
-  const db = await lancedb.connect(DB_DIR);
-  if ((await db.tableNames()).includes(TABLE)) return db.openTable(TABLE);
-  return create ? db.createTable(TABLE, create) : null;
+const GEMINI_MODEL = process.env.GEMINI_EMBED_MODEL || "gemini-embedding-001";
+const GEMINI_DIMS = Number(process.env.GEMINI_EMBED_DIMENSIONS) || 768; // the model supports shorter vectors; 768 keeps the index small
+
+async function geminiEmbed(texts: string[], taskType: "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY"): Promise<number[][]> {
+  const out: number[][] = [];
+  for (let i = 0; i < texts.length; i += 100) {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:batchEmbedContents`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY! },
+      body: JSON.stringify({
+        requests: texts.slice(i, i + 100).map((text) => ({ model: `models/${GEMINI_MODEL}`, content: { parts: [{ text }] }, taskType, outputDimensionality: GEMINI_DIMS })),
+      }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) throw new Error(`Gemini embeddings failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    const json = (await res.json()) as { embeddings?: { values: number[] }[] };
+    if (!json.embeddings?.length) throw new Error("Gemini embeddings returned nothing");
+    out.push(...json.embeddings.map((e) => e.values));
+  }
+  return out;
 }
 
-const embeddings = () =>
-  new OllamaEmbeddings({
-    model: process.env.OLLAMA_EMBED_MODEL || "embeddinggemma",
-    baseUrl: process.env.OLLAMA_BASE_URL || "http://localhost:11434",
-  });
+const geminiProvider = (): Provider => ({
+  id: "gemini",
+  tag: `gemini:${GEMINI_MODEL}:${GEMINI_DIMS}`,
+  minScore: Number(process.env.GEMINI_MIN_SCORE) || 0.55,
+  embedDocuments: (t) => geminiEmbed(t, "RETRIEVAL_DOCUMENT"),
+  embedQuery: async (t) => (await geminiEmbed([t], "RETRIEVAL_QUERY"))[0],
+});
+
+const ollamaProvider = (): Provider => {
+  const e = new OllamaEmbeddings({ model: process.env.OLLAMA_EMBED_MODEL || "embeddinggemma", baseUrl: process.env.OLLAMA_BASE_URL || "http://localhost:11434" });
+  return { id: "ollama", tag: `ollama:${process.env.OLLAMA_EMBED_MODEL || "embeddinggemma"}`, minScore: 0.3, embedDocuments: (t) => e.embedDocuments(t), embedQuery: (t) => e.embedQuery(t) };
+};
+
+/** Providers in order of preference: Gemini when an API key is set, then Ollama. */
+const providers = (): Provider[] => [...(process.env.GEMINI_API_KEY ? [geminiProvider()] : []), ollamaProvider()];
 
 const splitter = new RecursiveCharacterTextSplitter({ chunkSize: 1000, chunkOverlap: 150 });
 
@@ -47,54 +78,83 @@ async function extract(m: Material, buf: Buffer): Promise<string> {
   return buf.toString("utf8");
 }
 
-/** Index one uploaded material. Returns the number of chunks stored (0 if nothing extractable). */
-export async function indexMaterial(m: Material, buf: Buffer): Promise<number> {
+/** Index one uploaded material with the first embedding provider that works. Returns the number of chunks stored (0 if nothing extractable). */
+export async function indexMaterial(m: Material, buf: Buffer, only?: Provider["id"]): Promise<number> {
   if (!isIndexable(m)) return 0;
   const text = (await extract(m, buf)).replace(/\s+\n/g, "\n").trim();
   if (!text) return 0;
-
   const pieces = await splitter.splitText(text);
-  const vectors: number[][] = [];
-  for (let i = 0; i < pieces.length; i += 16) {
-    vectors.push(...(await embeddings().embedDocuments(pieces.slice(i, i + 16))));
+
+  let lastError: unknown = new Error("No embedding provider available");
+  for (const p of providers().filter((p) => !only || p.id === only)) {
+    try {
+      const vectors: number[][] = [];
+      for (let i = 0; i < pieces.length; i += 16) vectors.push(...(await p.embedDocuments(pieces.slice(i, i + 16))));
+      const db = supabaseAdmin();
+      const { count, error: countError } = await db.from(TABLE).select("id", { count: "exact", head: true }).eq("material_id", m.id).eq("metadata->>provider", p.tag);
+      if (countError) throw new Error(countError.message);
+      if (count) return pieces.length; // already indexed with this model
+      const rows = pieces.map((t, i) => ({ user_id: m.ownerId, material_id: m.id, content: t, embedding: vectors[i], metadata: { source: m.name, provider: p.tag, chunk: i } }));
+      for (let i = 0; i < rows.length; i += 100) {
+        const { error } = await db.from(TABLE).insert(rows.slice(i, i + 100));
+        if (error) throw new Error(error.message);
+      }
+      return pieces.length;
+    } catch (e) {
+      console.warn(`[rag] indexing ${m.name} with ${p.id} failed${providers().length > 1 ? ", trying the next provider" : ""}:`, (e as Error).message);
+      lastError = e;
+    }
   }
-  const rows: Row[] = pieces.map((t, i) => ({
-    id: `${m.id}:${i}`,
-    ownerId: m.ownerId,
-    materialId: m.id,
-    source: m.name,
-    text: t,
-    vector: vectors[i],
-  }));
-  const table = await openTable(rows);
-  if (table && (await table.countRows(`materialId = ${sql(m.id)}`)) === 0) await table.add(rows);
-  return pieces.length;
+  throw lastError;
 }
 
-export async function removeIndex(id: string) {
-  const table = await openTable();
-  await table?.delete(`materialId = ${sql(id)}`);
+/** Deletes index rows (for every embedding model) matching a column. */
+async function deleteWhere(column: "material_id" | "user_id", value: string) {
+  const { error } = await supabaseAdmin().from(TABLE).delete().eq(column, value);
+  if (error) throw new Error(`Couldn't remove index rows: ${error.message}`);
 }
 
-export async function removeUserIndex(ownerId: string) {
-  const table = await openTable();
-  await table?.delete(`ownerId = ${sql(ownerId)}`);
-}
+export const removeIndex = (id: string) => deleteWhere("material_id", id);
+export const removeUserIndex = (ownerId: string) => deleteWhere("user_id", ownerId);
 
 export type Retrieved = { source: string; text: string; score: number };
 
 /** Find the chunks from this user's materials most relevant to the question. */
-export async function retrieve(ownerId: string, question: string, k = TOP_K, materialIds?: string[], minScore = MIN_SCORE): Promise<Retrieved[]> {
-  const table = await openTable();
-  if (!table) return [];
-  const q = await embeddings().embedQuery(question);
-  const rows = await table
-    .vectorSearch(q)
-    .distanceType("cosine")
-    .where(`ownerId = ${sql(ownerId)}` + (materialIds ? ` AND materialId IN (${materialIds.map(sql).join(", ") || "''"})` : ""))
-    .limit(k)
-    .toArray();
-  return rows
-    .map((r) => ({ source: r.source as string, text: r.text as string, score: 1 - (r._distance as number) }))
-    .filter((r) => r.score >= minScore);
+export async function retrieve(ownerId: string, question: string, k = TOP_K, materialIds?: string[], minScore?: number): Promise<Retrieved[]> {
+  const db = supabaseAdmin();
+  const hits: Retrieved[] = [];
+  for (const p of providers()) {
+    try {
+      let count = db.from(TABLE).select("id", { count: "exact", head: true }).eq("user_id", ownerId).eq("metadata->>provider", p.tag);
+      if (materialIds) count = count.in("material_id", materialIds);
+      const { count: n } = await count;
+      if (!n) continue; // nothing of this user's under this model: skip the embedding call
+      const q = await p.embedQuery(question);
+      const { data, error } = await db.rpc("match_document_chunks", { query_embedding: q, match_user: ownerId, match_provider: p.tag, match_count: k, match_material_ids: materialIds ?? null });
+      if (error) throw new Error(error.message);
+      const floor = minScore ?? p.minScore;
+      hits.push(...(data as { source: string; content: string; similarity: number }[]).map((r) => ({ source: r.source, text: r.content, score: r.similarity })).filter((r) => r.score >= floor));
+    } catch (e) {
+      console.warn(`[rag] search with ${p.id} failed:`, (e as Error).message);
+    }
+  }
+  return hits.sort((a, b) => b.score - a.score).slice(0, k);
+}
+
+/**
+ * (Re)builds the search index for materials: Gemini first, Ollama as the backup. Files already indexed are skipped.
+ * Returns the chunk count for each file that worked, and the reason for each that didn't.
+ */
+export async function reindexMaterials(materials: Material[], read: (m: Material) => Promise<Buffer>) {
+  const done: { id: string; chunks: number }[] = [];
+  const failed: { id: string; name: string; error: string }[] = [];
+  for (const m of materials.filter(isIndexable)) {
+    try {
+      done.push({ id: m.id, chunks: await indexMaterial(m, await read(m)) });
+    } catch (e) {
+      console.warn(`[rag] reindex of ${m.name} failed:`, (e as Error).message);
+      failed.push({ id: m.id, name: m.name, error: (e as Error).message.slice(0, 300) });
+    }
+  }
+  return { done, failed };
 }

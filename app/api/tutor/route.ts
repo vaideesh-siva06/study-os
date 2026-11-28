@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { modelName } from "@/lib/ollama";
+import { freshnessFor } from "@/lib/freshness";
 import { getUid } from "@/lib/materials";
 import { searchWeb as runWebSearch, webContext } from "@/lib/websearch";
 import { parseSpec, renderVideo, videoReady } from "@/lib/video";
@@ -175,7 +176,7 @@ export async function POST(req: NextRequest) {
         let webCtx = "";
         if (searchWeb && process.env.LANGSEARCH_API_KEY) {
           status("Searching the web");
-          const results = await runWebSearch(lastText, 4, req.signal, /\b(latest|news|today|tonight|right now|last (night|game|match)|yesterday|scores?|who (won|is winning)|weather|stock price|current)\b/i.test(lastText) ? "oneWeek" : /\b(recent(ly)?|this (week|month|season)|last (week|season)|standings)\b/i.test(lastText) ? "oneMonth" : "noLimit");
+          const results = await runWebSearch(lastText, 4, req.signal, freshnessFor(lastText));
           webCtx = webContext(results);
           results.forEach((r) => status(`Reading ${r.title}`));
         }

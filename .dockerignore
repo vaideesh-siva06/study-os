@@ -1,0 +1,18 @@
+node_modules
+.next
+.git
+.gitignore
+.DS_Store
+*.log
+tsconfig.tsbuildinfo
+# local secrets and data stay out of the image (secrets are passed at run time)
+.env
+.env.local
+.env.development*
+storage
+# video rendering (Remotion) isn't part of the container image
+remotion/node_modules
+worker
+wrangler.jsonc
+Dockerfile
+.dockerignore

@@ -1,5 +1,9 @@
 import { SignJWT, jwtVerify } from "jose";
 
+// The fallback exists only so `npm run dev` works without setup. In production a real secret is mandatory.
+if (process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build" && !process.env.JWT_SECRET) {
+  throw new Error("JWT_SECRET must be set in production (e.g. `openssl rand -hex 32`).");
+}
 const JWT_SECRET = process.env.JWT_SECRET || "studyos-jwt-secret-key-32-chars-minimum-length-2026";
 const secretKey = new TextEncoder().encode(JWT_SECRET);
 

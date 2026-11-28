@@ -8,6 +8,6 @@ export async function POST(req: NextRequest) {
   if (!uid) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { question, kind } = (await req.json()) as { question?: string; kind?: "flashcards" | "quiz" | "guide" };
   if (!question?.trim()) return NextResponse.json({ error: "No question" }, { status: 400 });
-  const context = await buildContext(uid, question, kind === "guide" ? GUIDE_CONTEXT_CHUNKS : kind ? FLASHCARD_CONTEXT_CHUNKS : undefined);
+  const context = await buildContext(uid, question, kind === "guide" ? GUIDE_CONTEXT_CHUNKS : kind ? FLASHCARD_CONTEXT_CHUNKS : 8);
   return NextResponse.json({ context, sources: sourcesFromContext(context) });
 }

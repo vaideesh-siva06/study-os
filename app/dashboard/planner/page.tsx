@@ -17,6 +17,9 @@ const tone = (k: EventKind) => KIND_TONE[k];
 const LINK_LABEL: Record<LinkType, string> = { guide: "Study guide", quiz: "Practice quiz", flashcards: "Flashcards" };
 const LINK_PREFIX: Record<LinkType, string> = { guide: "Review", quiz: "Take", flashcards: "Practice" };
 
+/** What an event of each type can link to: study sessions and study guides link to guides; practice quizzes and exams link to quizzes. */
+const KIND_LINKS: Record<EventKind, LinkType[]> = { study: ["guide"], guide: ["guide"], quiz: ["quiz"], exam: ["quiz"], flashcards: ["flashcards"] };
+
 type Linkable = { type: LinkType; id: string; title: string };
 
 // "Today" depends on the browser's clock, so it is "" while prerendering (nothing date-dependent is rendered then).
@@ -219,13 +222,13 @@ function AddEventModal({ defaultDate, linkables, onClose, onCreated }: { default
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const allowed = KIND_LINKS[kind];
   const chosen = linkables.find((l) => `${l.type}:${l.id}` === link);
 
   const pickLink = (value: string) => {
     setLink(value);
     const l = linkables.find((x) => `${x.type}:${x.id}` === value);
     if (!l) return;
-    setKind(l.type); // a linked quiz is a quiz event, etc.
     if (!title.trim()) setTitle(`${LINK_PREFIX[l.type]}: ${l.title}`);
   };
 
@@ -285,7 +288,7 @@ function AddEventModal({ defaultDate, linkables, onClose, onCreated }: { default
 
         <label className="block text-sm font-bold">
           Type
-          <select value={kind} onChange={(e) => setKind(e.target.value as EventKind)} className={`${input} mt-1 font-normal`}>
+          <select value={kind} onChange={(e) => { const k = e.target.value as EventKind; setKind(k); if (chosen && !KIND_LINKS[k].includes(chosen.type)) setLink(""); }} className={`${input} mt-1 font-normal`}>
             {KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
           </select>
         </label>
@@ -294,11 +297,11 @@ function AddEventModal({ defaultDate, linkables, onClose, onCreated }: { default
           Link to something to study (optional)
           <select value={link} onChange={(e) => pickLink(e.target.value)} className={`${input} mt-1 font-normal`}>
             <option value="">No link</option>
-            {group("guide", "Study guides")}
-            {group("quiz", "Practice quizzes")}
-            {group("flashcards", "Flashcard sets")}
+            {allowed.includes("guide") && group("guide", "Study guides")}
+            {allowed.includes("quiz") && group("quiz", "Practice quizzes")}
+            {allowed.includes("flashcards") && group("flashcards", "Flashcard sets")}
           </select>
-          {!linkables.length && <span className="mt-1 block text-xs font-normal text-ink/60">Create a study guide, quiz or flashcard set first and it will show up here.</span>}
+          {!linkables.some((l) => allowed.includes(l.type)) && <span className="mt-1 block text-xs font-normal text-ink/60">Create a {allowed.map((t) => LINK_LABEL[t].toLowerCase()).join(" or ")} first and it will show up here.</span>}
         </label>
 
         {error && <p role="alert" className="rounded-lg border-2 border-ink bg-coral/30 px-3 py-2 text-sm font-bold">{error}</p>}

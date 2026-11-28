@@ -1,12 +1,11 @@
-import { promises as fs } from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import type { NextRequest } from "next/server";
 import { verifyAuthToken } from "@/lib/jwt";
+import { store, storageConfigured } from "@/lib/storage";
 
-/** Local file storage: files + a JSON index live in <project>/storage/materials (gitignored). */
-const DIR = path.join(process.cwd(), "storage", "materials");
-const INDEX = path.join(DIR, "index.json");
+/** Files + a JSON index (index.json) live in lib/storage.ts's store (Supabase Storage). */
+const INDEX = "index.json";
 
 export interface Material {
   id: string;
@@ -29,16 +28,12 @@ export async function getUid(req: NextRequest): Promise<string | null> {
 }
 
 async function readIndex(): Promise<Material[]> {
-  try {
-    return JSON.parse(await fs.readFile(INDEX, "utf8"));
-  } catch {
-    return [];
-  }
+  const raw = await store.get(INDEX); // a missing index is a fresh install; real storage errors propagate instead of looking like "no files"
+  return raw ? JSON.parse(raw.toString("utf8")) : [];
 }
 
 async function writeIndex(items: Material[]) {
-  await fs.mkdir(DIR, { recursive: true });
-  await fs.writeFile(INDEX, JSON.stringify(items, null, 2));
+  await store.put(INDEX, JSON.stringify(items, null, 2), "application/json");
 }
 
 export async function listMaterials(ownerId: string) {
@@ -54,9 +49,8 @@ export async function saveMaterial(ownerId: string, file: File, index?: (m: Mate
   const id = randomUUID();
   const ext = path.extname(file.name).slice(0, 10).replace(/[^.\w]/g, "");
   const storedAs = `${id}${ext}`;
-  await fs.mkdir(DIR, { recursive: true });
   const buf = Buffer.from(await file.arrayBuffer());
-  await fs.writeFile(path.join(DIR, storedAs), buf);
+  await store.put(storedAs, buf, file.type || "application/octet-stream");
   const material: Material = {
     id,
     ownerId,
@@ -87,24 +81,36 @@ export async function renameMaterial(ownerId: string, id: string, name: string) 
   return m;
 }
 
+/** Records how many search chunks a material has (0 = the tutor can't search it). */
+export async function setMaterialChunks(ownerId: string, id: string, chunks: number) {
+  const all = await readIndex();
+  const m = all.find((x) => x.id === id && x.ownerId === ownerId);
+  if (!m) return;
+  m.chunks = chunks;
+  await writeIndex(all);
+}
+
 export async function readMaterialFile(m: Material) {
-  return fs.readFile(path.join(DIR, m.storedAs));
+  const buf = await store.get(m.storedAs);
+  if (!buf) throw new Error("File missing from storage");
+  return buf;
 }
 
 export async function deleteMaterial(ownerId: string, id: string) {
   const all = await readIndex();
   const m = all.find((x) => x.id === id && x.ownerId === ownerId);
   if (!m) return false;
-  await fs.rm(path.join(DIR, m.storedAs), { force: true });
+  await store.del(m.storedAs);
   await writeIndex(all.filter((x) => x.id !== id));
   return true;
 }
 
 /** Remove every uploaded file (and index entry) owned by a user. Returns the removed material ids. */
 export async function deleteAllMaterials(ownerId: string) {
+  if (!storageConfigured) return []; // nothing can be stored, so there is nothing to delete
   const all = await readIndex();
   const mine = all.filter((x) => x.ownerId === ownerId);
-  await Promise.all(mine.map((m) => fs.rm(path.join(DIR, m.storedAs), { force: true })));
+  await Promise.all(mine.map((m) => store.del(m.storedAs)));
   if (mine.length) await writeIndex(all.filter((x) => x.ownerId !== ownerId));
   return mine.map((m) => m.id);
 }

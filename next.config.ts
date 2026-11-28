@@ -5,7 +5,7 @@ const nextConfig: NextConfig = {
   experimental: {
     agentFeedback: true,
   },
-  serverExternalPackages: ["@lancedb/lancedb"], // native module, must not be bundled
+  output: "standalone", // minimal self-contained server in .next/standalone (used by the Dockerfile)
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

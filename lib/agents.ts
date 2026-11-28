@@ -2,6 +2,7 @@ import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from "@langc
 import { z } from "zod";
 import { createModel, REASONING_ROLES, type AgentRole } from "@/lib/ollama";
 import { retrieve } from "@/lib/rag";
+import { NEEDS_WEB } from "@/lib/freshness";
 import { FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, FLASHCARD_TEMPLATE, QUIZ_TEMPLATE, GUIDE_TEMPLATE, QUIZ_MAX_QUESTIONS, QUIZ_DEFAULT_RANGE, requestedQuestionCount, cleanGuide, sourcesFromContext, formatSet, formatQuiz, formatGuide, type Flashcard, type FlashcardSet, type QuizQuestion, type Quiz, type StudyGuide } from "@/lib/studygen";
 export { FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, QUIZ_MAX_QUESTIONS, requestedQuestionCount, sourcesFromContext, formatSet, formatQuiz, formatGuide };
 export type { Flashcard, FlashcardSet, QuizQuestion, Quiz, StudyGuide };
@@ -131,12 +132,12 @@ export async function orchestrate(messages: Msg[]): Promise<{ agent: Route; subj
       const last = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
       const explicit = /\b(search|google|look\s?up|browse|find|check)\b[^.?!]*\b(the web|web|online|internet|google)\b|\bon the (web|internet)\b|\bonline\b|\bgoogle (it|this|that)\b/i;
       const current = /\b(latest|news|today'?s|right now|this (week|month|year)|price of|stock price|weather|release date|who (won|is winning)|yesterday|last night|tonight|scores?|results? (of|from)|standings|202[5-9]|last (game|match|night|season|week)|(most )?recent(ly)?|currently|current (champion|president|ceo|record)|this season)\b/i;
-      if (!explicit.test(last) && !current.test(last)) out.searchWeb = false;
+      if (!explicit.test(last) && !current.test(last) && !NEEDS_WEB.test(last)) out.searchWeb = false;
     }
     // ...and the reverse: a clearly time-sensitive message always searches, even when the small router model says no.
     {
       const last = [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
-      if (out.agent === "general" && /\b(latest|news|today'?s|right now|stock price|weather|release date|who (won|is winning)|last night|tonight|standings|scores?|last (game|match))\b|\bsearch (the )?(web|online)\b|\bgoogle\b/i.test(last)) out.searchWeb = true;
+      if (out.agent === "general" && NEEDS_WEB.test(last)) out.searchWeb = true;
     }
     // A question that needs the web is about the outside world, not a course subject, so the general tutor answers it.
     if (out.searchWeb) out.subject = "general";

@@ -1,5 +1,7 @@
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, type Content, type Part, type Tool } from "firebase/ai";
 import { app } from "@/lib/firebase";
+import { NEEDS_WEB } from "@/lib/freshness";
+import { tryOnDevice } from "@/lib/ondevice";
 import { GUIDE_EDIT_TEMPLATE, parseEditedGuide, FLASHCARD_JSON, FLASHCARD_TEMPLATE, GUIDE_TEMPLATE, QUIZ_DEFAULT_RANGE, QUIZ_JSON, QUIZ_TEMPLATE, formatGuide, formatQuiz, formatSet, parseFlashcards, parseGuide, parseQuiz, requestedQuestionCount, sourcesFromContext, studyKind, type StudyKind } from "@/lib/studygen";
 
 /**
@@ -8,12 +10,12 @@ import { GUIDE_EDIT_TEMPLATE, parseEditedGuide, FLASHCARD_JSON, FLASHCARD_TEMPLA
  * falls through to Gemini Nano and finally the Ollama-backed /api/tutor route.
  * Flashcards, quizzes and study guides are also written by Gemini (from excerpts fetched via /api/tutor/context); if Gemini fails at any point,
  * the request is replayed against /api/tutor so the Ollama agents produce it. Videos always go to the server.
- * Models, tried in order (all work without billing): NEXT_PUBLIC_GEMINI_MODEL if set, then gemini-4-hydrogen, then gemini-3.8-flash.
+ * Models, tried in order (all work without billing): NEXT_PUBLIC_GEMINI_MODEL if set, then gemini-4-hydrogen, then gemini-3.8-flash, then gemini-3.5-flash-lite.
  * Billing-required models (gemini-4-neon, gemini-4-carbon) can be chosen via NEXT_PUBLIC_GEMINI_MODEL.
  */
 type Msg = { role: "user" | "ai"; text: string; images?: string[] };
 
-export const MODELS = [...new Set([process.env.NEXT_PUBLIC_GEMINI_MODEL, "gemini-4-hydrogen", "gemini-3.8-flash"].filter((m): m is string => Boolean(m)))];
+export const MODELS = [...new Set([process.env.NEXT_PUBLIC_GEMINI_MODEL, "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"].filter((m): m is string => Boolean(m)))];
 
 /** Generated study items (saved to the student's pages or rendered to video) only the server can make. */
 const SERVER_ONLY = /\b(flash\s?cards?|study cards?|quiz|practice (test|exam)|multiple[- ]choice|study guide|cheat sheet|outline|videos?|animat\w*|clips?)\b/i;
@@ -21,10 +23,6 @@ const SERVER_ONLY = /\b(flash\s?cards?|study cards?|quiz|practice (test|exam)|mu
 /** About the student's uploaded materials: excerpts are fetched from the server (/api/tutor/context) and given to Gemini. */
 const NEEDS_MATERIALS =
   /\b(summar(y|ize|ise)|recap)\b|\b(my|the|uploaded|attached)\s+(notes?|files?|materials?|slides?|lectures?|pdfs?|documents?|textbook|syllabus|readings?)\b|\blecture\s*\d+\b/i;
-
-/** Time-sensitive: let Gemini use Google Search grounding. */
-const NEEDS_WEB =
-  /\b(search|google|look\s?up|browse|online|on the web|latest|news|today|yesterday|tonight|right now|this (week|month|year|season)|price of|weather|scores?|202[5-9]|last (game|match|night|season|week)|(most )?recent(ly)?|currently|current (champion|president|ceo|record|standings?)|who (won|is winning)|standings|new(est)? (release|version))\b/i;
 
 const SYSTEM =
   "You are StudyOS, a friendly, concise AI tutor helping a college student study. Explain clearly, use examples, and ask a short follow-up question when helpful. " +
@@ -34,6 +32,9 @@ const SYSTEM =
   "Put each worked calculation or equation on its own line, not buried in a sentence. Use $...$ only for real math or variables; write plain numbers and dollar amounts as normal text. Keep it short, with no filler. " +
   "If the student shares an image, read it carefully and say so if something is unreadable. " +
   "For recent events, use search results and say when information may be out of date.";
+
+/** Greetings and thanks: no point searching the student's files for these. */
+const SMALL_TALK = /^\s*(hi+|hello|hey|thanks?( you)?|thank you|ok(ay)?|cool|great|got it|bye|good (morning|night|evening))\W*$/i;
 
 const VOICE = "\n\nThe student is talking by voice and your reply is read aloud. Answer in 1-3 short spoken sentences, with no Markdown, lists, symbols or citations.";
 
@@ -49,7 +50,9 @@ function imagePart(url: string): Part | null {
  */
 let cloudDownUntil = 0;
 const FIRST_CHUNK_MS = 45000;
-const configError = (e: unknown) => /\b(401|403)\b|unauthor|permission|api key|app ?check|not enabled|has not been used|PERMISSION_DENIED|UNAUTHENTICATED/i.test(String((e as Error)?.message ?? e));
+const quotaError = (e: unknown) => /\b429\b|quota|rate.?limit|RESOURCE_EXHAUSTED|too many requests/i.test(String((e as Error)?.message ?? e));
+// A daily-limit (429) error on one model must NOT pause Gemini: the next model has its own limit.
+const configError = (e: unknown) => !quotaError(e) && /\b(401|403)\b|unauthor|permission|api key|app ?check|not enabled|has not been used|PERMISSION_DENIED|UNAUTHENTICATED/i.test(String((e as Error)?.message ?? e));
 const markDown = (e: unknown, timedOut = false) => { if (timedOut || configError(e)) { cloudDownUntil = Date.now() + 5 * 60_000; console.warn("Cloud Gemini paused for 5 minutes; using fallbacks."); } };
 
 const NDJSON = { "Content-Type": "application/x-ndjson" };
@@ -131,110 +134,167 @@ function generateStudyItem(kind: StudyKind, history: Msg[], voice: boolean, sign
   return new Response(body, { headers: NDJSON });
 }
 
-export async function tryGemini(history: Msg[], voice: boolean, signal: AbortSignal): Promise<Response | null> {
-  const last = history[history.length - 1];
-  if (!last || (!last.text.trim() && !last.images?.length)) return null;
-  if (Date.now() < cloudDownUntil) return null;
-  if (!voice && !last.images?.length) {
-    const kind = studyKind(last.text);
-    if (kind) return generateStudyItem(kind, history, voice, signal);
+/** Streams a response to the browser's NDJSON reader, forwarding another response's body (Nano's or the server's). */
+async function pipeBody(c: ReadableStreamDefaultController<Uint8Array>, res: Response) {
+  if (!res.body) return;
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    c.enqueue(value);
   }
-  if (SERVER_ONLY.test(last.text)) return null;
-  try {
-    const recent = history.slice(-20);
-    // Keep pixels for the 3 most recent image messages only; older ones become a text marker.
-    let imageBudget = 3;
-    const withImages = new Set<number>();
-    for (let i = recent.length - 1; i >= 0 && imageBudget > 0; i--) if (recent[i].role === "user" && recent[i].images?.length) { withImages.add(i); imageBudget--; }
-    const contents: Content[] = recent.map((m, i) => {
-      const parts: Part[] = [];
-      if (withImages.has(i)) for (const u of m.images ?? []) { const p = imagePart(u); if (p) parts.push(p); }
-      const text = m.text + (m.images?.length && !withImages.has(i) ? "\n[an earlier image is no longer attached]" : "");
-      if (text.trim() || !parts.length) parts.push({ type: "text", text: text.trim() || " " });
-      return { role: m.role === "user" ? "user" : "model", parts };
-    });
-    while (contents.length && contents[0].role !== "user") contents.shift(); // Gemini requires the first turn to be the user's
+}
 
-    // Materials: retrieve excerpts server-side (the index lives there), then let Gemini answer from them.
-    let context = "";
-    let sources: string[] = [];
-    if (NEEDS_MATERIALS.test(last.text)) {
-      const res = await fetch("/api/tutor/context", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: last.text }), signal });
-      if (!res.ok) return null;
-      ({ context, sources } = (await res.json()) as { context: string; sources: string[] });
-    }
-
-    const web = !voice && NEEDS_WEB.test(last.text);
-    const tools: Tool[] | undefined = web ? [{ googleSearch: {} }] : undefined;
-    let GEMINI_MODEL = MODELS[0];
-    let it!: AsyncIterator<{ text: () => string }>;
-    let first!: IteratorResult<{ text: () => string }>;
-    let lastError: unknown;
-    for (const name of MODELS) {
+/**
+ * A chat answer from cloud Gemini. The response is returned immediately and every step (searching materials, searching the web, which model
+ * is answering) is announced as it happens, so the student sees the list of actions. If Gemini can't answer, the same stream continues with
+ * Gemini Nano and then the Ollama server.
+ */
+function streamChat(history: Msg[], voice: boolean, signal: AbortSignal): Response {
+  const last = history[history.length - 1];
+  const enc = new TextEncoder();
+  const line = (o: object) => enc.encode(JSON.stringify(o) + "\n");
+  const body = new ReadableStream<Uint8Array>({
+    async start(c) {
+      const status = (text: string) => c.enqueue(line({ type: "status", text }));
+      let started = false; // true once answer text has been sent: after that a failure is an error, not a reason to fall back
       try {
-        const model = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), { // Gemini Developer API backend
-          mode: InferenceMode.ONLY_IN_CLOUD,
-          inCloudParams: { model: name, systemInstruction: SYSTEM + (voice ? VOICE : "") + context, ...(tools ? { tools } : {}) },
-        });
-        // Give up on a model that hasn't produced anything after FIRST_CHUNK_MS.
-        const attempt = new AbortController();
-        const relay = () => attempt.abort();
-        signal.addEventListener("abort", relay);
-        let timedOut = false;
-        const timer = setTimeout(() => { timedOut = true; attempt.abort(); }, FIRST_CHUNK_MS);
         try {
-          const { stream } = await model.generateContentStream({ contents }, { signal: attempt.signal });
-          it = stream[Symbol.asyncIterator]();
-          first = await it.next(); // if this throws (unknown model, quota, App Check, network), nothing was shown yet, so try the next model
-        } catch (err) {
-          if (timedOut) throw Object.assign(new Error("Gemini timed out"), { timedOut: true });
-          throw err;
-        } finally {
-          clearTimeout(timer);
-          signal.removeEventListener("abort", relay);
-        }
-        GEMINI_MODEL = name;
-        lastError = undefined;
-        break;
-      } catch (e) {
-        if (signal.aborted) throw e;
-        console.warn(`Gemini model ${name} failed:`, e);
-        lastError = e;
-        if ((e as { timedOut?: boolean }).timedOut || configError(e)) { markDown(e, Boolean((e as { timedOut?: boolean }).timedOut)); break; } // the next model would fail the same way
-      }
-    }
-    if (lastError) throw lastError;
+          status("Understanding your request");
+          const recent = history.slice(-20);
+          // Keep pixels for the 3 most recent image messages only; older ones become a text marker.
+          let imageBudget = 3;
+          const withImages = new Set<number>();
+          for (let i = recent.length - 1; i >= 0 && imageBudget > 0; i--) if (recent[i].role === "user" && recent[i].images?.length) { withImages.add(i); imageBudget--; }
+          const contents: Content[] = recent.map((m, i) => {
+            const parts: Part[] = [];
+            if (withImages.has(i)) for (const u of m.images ?? []) { const p = imagePart(u); if (p) parts.push(p); }
+            const text = m.text + (m.images?.length && !withImages.has(i) ? "\n[an earlier image is no longer attached]" : "");
+            if (text.trim() || !parts.length) parts.push({ type: "text", text: text.trim() || " " });
+            return { role: m.role === "user" ? "user" : "model", parts };
+          });
+          while (contents.length && contents[0].role !== "user") contents.shift(); // Gemini requires the first turn to be the user's
+          if (last.images?.length) status("Looking at your image");
 
-    const enc = new TextEncoder();
-    const line = (o: object) => enc.encode(JSON.stringify(o) + "\n");
-    const body = new ReadableStream<Uint8Array>({
-      async start(c) {
-        try {
-          c.enqueue(line({ type: "model", name: `${GEMINI_MODEL} (Firebase AI Logic)` }));
-          c.enqueue(line({ type: "status", text: web ? `Answering with ${GEMINI_MODEL} and Google Search` : `Answering with ${GEMINI_MODEL}` }));
-          if (sources.length) sources.forEach((f) => c.enqueue(line({ type: "status", text: `Reading ${f}` })));
+          // Materials: retrieve excerpts server-side (the index lives there) and let Gemini answer from them. This runs for almost every message,
+          // not just ones that name a file: the question ("Section VI, Frontcourt/Backcourt") may only be answerable from the student's documents,
+          // and an irrelevant search simply returns nothing. Greetings are skipped. An explicit request ("summarize lecture 2") must succeed
+          // or fall back to the server; an implicit one is time-boxed and never blocks the answer.
+          let context = "";
+          let sources: string[] = [];
+          const explicit = NEEDS_MATERIALS.test(last.text);
+          if (explicit || (last.text.trim().length >= 8 && !SMALL_TALK.test(last.text))) {
+            const topic = last.text.replace(/\s+/g, " ").trim();
+            status(`Searching your materials for "${topic.length > 70 ? topic.slice(0, 70) + "…" : topic}"`);
+            try {
+              const res = await fetch("/api/tutor/context", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: last.text }), signal: explicit ? signal : AbortSignal.any([signal, AbortSignal.timeout(8_000)]) });
+              if (!res.ok) throw new Error(`context ${res.status}`);
+              ({ context, sources } = (await res.json()) as { context: string; sources: string[] });
+            } catch (e) {
+              if (signal.aborted || explicit) throw e;
+              console.warn("Materials search skipped:", e);
+            }
+            if (sources.length) sources.forEach((f) => status(`Reading ${f}`));
+            else status("Nothing relevant in your materials, using general knowledge");
+          }
+
+          // Time-sensitive question: search the web ourselves (LangSearch, server-side) so a search really happens, instead of hoping the model decides to.
+          // If that finds nothing, fall back to Gemini's own Google Search tool.
+          const web = NEEDS_WEB.test(last.text);
+          let webCtx = "";
+          if (web) {
+            status("Searching the web");
+            try {
+              const sr = await fetch("/api/tutor/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: last.text }), signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
+              if (sr.ok) {
+                const { context: wc, titles } = (await sr.json()) as { context: string; titles: string[] };
+                webCtx = wc;
+                titles.forEach((t) => status(`Reading ${t}`));
+              }
+            } catch (e) {
+              if (signal.aborted) throw e;
+            }
+          }
+          const tools: Tool[] | undefined = web && !webCtx ? [{ googleSearch: {} }] : undefined;
+
+          let it!: AsyncIterator<{ text: () => string }>;
+          let first!: IteratorResult<{ text: () => string }>;
+          let used = "";
+          let lastError: unknown;
+          for (const name of MODELS) {
+            try {
+              status(web && !webCtx ? `Writing the answer with ${name} and Google Search` : `Writing the answer with ${name}`);
+              const model = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), { // Gemini Developer API backend
+                mode: InferenceMode.ONLY_IN_CLOUD,
+                inCloudParams: { model: name, systemInstruction: SYSTEM + (voice ? VOICE : "") + context + webCtx, ...(tools ? { tools } : {}) },
+              });
+              // Give up on a model that hasn't produced anything after FIRST_CHUNK_MS.
+              const attempt = new AbortController();
+              const relay = () => attempt.abort();
+              signal.addEventListener("abort", relay);
+              let timedOut = false;
+              const timer = setTimeout(() => { timedOut = true; attempt.abort(); }, FIRST_CHUNK_MS);
+              try {
+                const { stream } = await model.generateContentStream({ contents }, { signal: attempt.signal });
+                it = stream[Symbol.asyncIterator]();
+                first = await it.next(); // if this throws (unknown model, quota, App Check, network), nothing was shown yet, so try the next model
+              } catch (err) {
+                if (timedOut) throw Object.assign(new Error("Gemini timed out"), { timedOut: true });
+                throw err;
+              } finally {
+                clearTimeout(timer);
+                signal.removeEventListener("abort", relay);
+              }
+              used = name;
+              lastError = undefined;
+              break;
+            } catch (e) {
+              if (signal.aborted) throw e;
+              console.warn(`Gemini model ${name} failed:`, e);
+              lastError = e;
+              if ((e as { timedOut?: boolean }).timedOut || configError(e)) { markDown(e, Boolean((e as { timedOut?: boolean }).timedOut)); break; } // the next model would fail the same way
+            }
+          }
+          if (lastError) throw lastError;
+
+          c.enqueue(line({ type: "model", name: `${used} (Firebase AI Logic)` }));
           let r = first;
           let reply = "";
           while (!r.done) {
             const t = r.value.text();
-            if (t) { reply += t; c.enqueue(line({ type: "delta", text: t })); }
+            if (t) { started = true; reply += t; c.enqueue(line({ type: "delta", text: t })); }
             r = await it.next();
           }
           // List a source only if the answer actually refers to it.
-          const used = sources.filter((f) => reply.toLowerCase().includes(f.toLowerCase()));
-          if (!voice && used.length) c.enqueue(line({ type: "delta", text: `\n\n**Sources:** ${used.join(", ")}` }));
+          const cited = sources.filter((f) => reply.toLowerCase().includes(f.toLowerCase()));
+          if (!voice && cited.length) c.enqueue(line({ type: "delta", text: `\n\n**Sources:** ${cited.join(", ")}` }));
         } catch (e) {
-          if (!signal.aborted) c.enqueue(line({ type: "error", error: (e as Error).message || "Gemini failed" }));
+          if (signal.aborted || started) throw e;
+          console.warn("Cloud Gemini unavailable, falling back:", e);
+          status("Gemini unavailable, trying another model");
+          const nano = await tryOnDevice(history, voice, signal);
+          if (nano) await pipeBody(c, nano);
+          else await relayToServer(c, history, voice, signal);
         }
-        c.close();
-      },
-    });
-    return new Response(body, { headers: { "Content-Type": "application/x-ndjson" } });
-  } catch (e) {
-    if (signal.aborted) throw e;
-    console.warn("Cloud Gemini unavailable, falling back:", e);
-    return null;
+      } catch (e) {
+        if (!signal.aborted) c.enqueue(line({ type: "error", error: (e as Error).message || "Gemini failed" }));
+      }
+      try { c.close(); } catch {}
+    },
+  });
+  return new Response(body, { headers: NDJSON });
+}
+
+export async function tryGemini(history: Msg[], voice: boolean, signal: AbortSignal): Promise<Response | null> {
+  const last = history[history.length - 1];
+  if (!last || (!last.text.trim() && !last.images?.length)) return null;
+  if (Date.now() < cloudDownUntil) return null;
+  if (!last.images?.length) {
+    const kind = studyKind(last.text);
+    if (kind) return generateStudyItem(kind, history, voice, signal);
   }
+  if (SERVER_ONLY.test(last.text)) return null;
+  return streamChat(history, voice, signal);
 }
 
 /**

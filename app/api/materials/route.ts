@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { indexMaterial } from "@/lib/rag";
 import { getUid, listMaterials, saveMaterial, MAX_BYTES } from "@/lib/materials";
+import { storageErrorResponse } from "@/lib/storage";
 
 export async function GET(req: NextRequest) {
   const uid = await getUid(req);
   if (!uid) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  return NextResponse.json({ materials: await listMaterials(uid) });
+  try {
+    return NextResponse.json({ materials: await listMaterials(uid) });
+  } catch (e) {
+    return (storageErrorResponse(e) as NextResponse | null) ?? Promise.reject(e);
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -26,7 +31,11 @@ export async function POST(req: NextRequest) {
       skipped.push(f.name);
       continue;
     }
-    materials.push(await saveMaterial(uid, f, indexMaterial, folders[i] || undefined));
+    try {
+      materials.push(await saveMaterial(uid, f, indexMaterial, folders[i] || undefined));
+    } catch (e) {
+      return (storageErrorResponse(e) as NextResponse | null) ?? Promise.reject(e);
+    }
   }
   return NextResponse.json({ materials, skipped }, { status: 201 });
 }

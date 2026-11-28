@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAuthToken } from "@/lib/jwt";
+import { corsGate, withCors } from "@/lib/cors";
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
+
+  // API routes: only CORS is handled here (each route does its own auth).
+  if (pathname.startsWith("/api/")) return corsGate(request) ?? withCors(request, NextResponse.next());
 
   // Retrieve auth token from cookies
   const token = request.cookies.get("auth_token")?.value;
@@ -46,8 +50,7 @@ export const config = {
      * - _next/image (image optimization files)
      * - favicon.ico (favicon file)
      * - public files (*.svg, *.png, etc.)
-     * - api routes (/api/*)
      */
-    "/((?!api|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

@@ -1,5 +1,6 @@
 import { getAI, getGenerativeModel, InferenceMode, type Content, type GenerativeModel } from "firebase/ai";
 import { app } from "@/lib/firebase";
+import { NEEDS_WEB } from "@/lib/freshness";
 
 /**
  * Gemini Nano (Chrome's built-in model) through Firebase AI Logic's hybrid SDK, used as the PRIMARY model for plain chat.
@@ -49,7 +50,7 @@ export async function tryOnDevice(history: Msg[], voice: boolean, signal: AbortS
   if (state !== "ready" || !model) return skip(`on-device model not ready (state=${state})`);
   if (voice || !last?.text.trim()) return skip("voice mode or empty message");
   if (history.some((m) => m.images?.length)) return skip("conversation has images");
-  if (NEEDS_SERVER.test(last.text)) return skip("message needs materials, a study artifact, or the web");
+  if (NEEDS_SERVER.test(last.text) || NEEDS_WEB.test(last.text)) return skip("message needs materials, a study artifact, or the web");
   console.info("[nano] answering on-device with Gemini Nano");
 
   try {
