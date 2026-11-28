@@ -11,7 +11,7 @@
 
   // Secrets (npx wrangler secret put <NAME>): JWT_SECRET, GEMINI_API_KEY, SUPABASE_SECRET_KEY, LANGSEARCH_API_KEY
   "vars": {
-    "ALLOWED_ORIGINS": "",
+    "ALLOWED_ORIGINS": "https://study-os.vaideesh4.workers.dev/",
     "OLLAMA_BASE_URL": "",
     "SUPABASE_URL": "https://hhvhshcpczjxxqxfcfpc.supabase.co",
     "SUPABASE_BUCKET": "development",
