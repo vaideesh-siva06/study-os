@@ -9,7 +9,7 @@ import { supabaseAdmin } from "@/lib/storage";
  * RAG: extract text -> chunk -> embed -> store in Supabase Postgres with pgvector (table document_chunks, see supabase/schema.sql).
  * Searches are filtered per user (user_id) inside the SQL function match_document_chunks.
  *
- * Embeddings come from Gemini (GEMINI_API_KEY, model GEMINI_EMBED_MODEL) first, with Ollama as the backup.
+ * Embeddings come from Gemini (GEMINI_API_KEY, model GEMINI_EMBED_MODEL). Production uses Gemini only; Ollama is a local-dev backup (see llmProvider).
  * Vectors from different models can't be compared, so every row records which model made it (metadata.provider); a search embeds the
  * question with each model that has rows for the user and merges the results. Both default to 768 dimensions, matching the column.
  */
@@ -61,8 +61,10 @@ const ollamaProvider = (): Provider => {
   return { id: "ollama", tag: `ollama:${process.env.OLLAMA_EMBED_MODEL || "embeddinggemma"}`, minScore: 0.3, embedDocuments: (t) => e.embedDocuments(t), embedQuery: (t) => e.embedQuery(t) };
 };
 
-/** Providers in order of preference: Gemini when an API key is set, then Ollama (only when LLM_PROVIDER is ollama, i.e. local dev). */
+/** Providers in order of preference: Gemini when an API key is set, then Ollama (local dev only: llmProvider() is always "gemini" in production). */
 const providers = (): Provider[] => [...(process.env.GEMINI_API_KEY ? [geminiProvider()] : []), ...(llmProvider() === "ollama" ? [ollamaProvider()] : [])];
+
+const NO_KEY = "GEMINI_API_KEY is not set, so uploaded files can't be embedded for search (npx wrangler secret put GEMINI_API_KEY).";
 
 const splitter = new RecursiveCharacterTextSplitter({ chunkSize: 1000, chunkOverlap: 150 });
 
@@ -86,7 +88,7 @@ export async function indexMaterial(m: Material, buf: Buffer, only?: Provider["i
   if (!text) return 0;
   const pieces = await splitter.splitText(text);
 
-  let lastError: unknown = new Error("No embedding provider available");
+  let lastError: unknown = new Error(process.env.GEMINI_API_KEY ? "No embedding provider available" : NO_KEY);
   for (const p of providers().filter((p) => !only || p.id === only)) {
     try {
       const vectors: number[][] = [];
@@ -129,6 +131,7 @@ export type Retrieved = { source: string; text: string; score: number };
 export async function retrieve(ownerId: string, question: string, k = TOP_K, materialIds?: string[], minScore?: number): Promise<Retrieved[]> {
   const db = supabaseAdmin();
   const hits: Retrieved[] = [];
+  if (!providers().length) console.warn(`[rag] search skipped: ${NO_KEY}`);
   for (const p of providers()) {
     try {
       let count = db.from(TABLE).select("id", { count: "exact", head: true }).eq("user_id", ownerId).eq("metadata->>provider", p.tag);
@@ -148,7 +151,7 @@ export async function retrieve(ownerId: string, question: string, k = TOP_K, mat
 }
 
 /**
- * (Re)builds the search index for materials: Gemini first, Ollama as the backup. Files already indexed are skipped.
+ * (Re)builds the search index for materials: Gemini (plus Ollama as a local-dev backup). Files already indexed are skipped.
  * Returns the chunk count for each file that worked, and the reason for each that didn't.
  */
 export async function reindexMaterials(materials: Material[], read: (m: Material) => Promise<Buffer>) {
