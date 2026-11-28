@@ -1,6 +1,6 @@
 {
   // Deploys StudyOS to Cloudflare Containers: a Worker (worker/index.ts) in front of the Docker image built from ./Dockerfile.
-  "name": "studyos",
+  "name": "study-os",
   "main": "worker/index.ts",
   "compatibility_date": "2026-01-10",
 
