@@ -7,6 +7,7 @@
 FROM --platform=linux/amd64 node:22-bookworm-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
+ENV ONNXRUNTIME_NODE_INSTALL_CUDA=skip
 RUN npm ci
 
 FROM --platform=linux/amd64 node:22-bookworm-slim AS build

@@ -1,31 +1,20 @@
 {
-  // Deploys StudyOS to Cloudflare Containers: a Worker (worker/index.ts) in front of the Docker image built from ./Dockerfile.
-  "name": "studyos",
-  "main": "worker/index.ts",
+  // Deploys StudyOS to Cloudflare Workers (free plan OK) using OpenNext: `npm run deploy`.
+  // The old Containers setup (needs Workers Paid) is kept in wrangler.container.jsonc.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "study-os",
+  "main": ".open-next/worker.js",
   "compatibility_date": "2026-01-10",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "studyos" }],
 
-  "containers": [
-    {
-      "class_name": "StudyOS",
-      "image": "./Dockerfile",
-      "instance_type": "standard-1", // 1/2 vCPU, 4 GiB: Next.js server
-      "max_instances": 1 // the materials list is one JSON file in Supabase (no locking), so keep a single instance
-    }
-  ],
-  "durable_objects": {
-    "bindings": [{ "name": "STUDYOS", "class_name": "StudyOS" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StudyOS"] }],
-
-  // Non-secret settings. Secrets (npx wrangler secret put <NAME>): JWT_SECRET, GEMINI_API_KEY, SUPABASE_SECRET_KEY, LANGSEARCH_API_KEY
+  // Secrets (npx wrangler secret put <NAME>): JWT_SECRET, GEMINI_API_KEY, SUPABASE_SECRET_KEY, LANGSEARCH_API_KEY
   "vars": {
-    // Cross-origin callers allowed to use /api (comma-separated exact origins). Empty = same-origin only.
     "ALLOWED_ORIGINS": "",
-    // Reachable URL of an Ollama server (e.g. a Cloudflare Tunnel hostname). Leave empty to run on Gemini only.
     "OLLAMA_BASE_URL": "",
-    // Supabase Storage for uploaded files (REQUIRED, and its Postgres holds the search index: run supabase/schema.sql once). Set the URL and bucket here, and the secret: npx wrangler secret put SUPABASE_SECRET_KEY
-    "SUPABASE_URL": "",
-    "SUPABASE_BUCKET": ""
+    "SUPABASE_URL": "https://hhvhshcpczjxxqxfcfpc.supabase.co",
+    "SUPABASE_BUCKET": "development"
   },
   "observability": { "enabled": true }
 }

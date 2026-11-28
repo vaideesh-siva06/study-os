@@ -9,6 +9,8 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {
+    // kokoro-js (browser-only TTS) drags native onnxruntime-node into the server bundle, which Workers can't load. Real package for the browser, empty stub on the server.
+    resolveAlias: { "kokoro-js": { browser: "kokoro-js", default: "./lib/empty-module.ts" } },
     rules: {
       "*.css": {
         loaders: ["@tailwindcss/turbopack"],
