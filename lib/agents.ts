@@ -1,6 +1,6 @@
 import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from "@langchain/core/messages";
 import { z } from "zod";
-import { createModel, REASONING_ROLES, type AgentRole } from "@/lib/ollama";
+import { createModel, REASONING_ROLES, type AgentRole } from "@/lib/llm";
 import { retrieve } from "@/lib/rag";
 import { NEEDS_WEB } from "@/lib/freshness";
 import { FLASHCARD_CONTEXT_CHUNKS, GUIDE_CONTEXT_CHUNKS, FLASHCARD_TEMPLATE, QUIZ_TEMPLATE, GUIDE_TEMPLATE, QUIZ_MAX_QUESTIONS, QUIZ_DEFAULT_RANGE, requestedQuestionCount, cleanGuide, sourcesFromContext, formatSet, formatQuiz, formatGuide, type Flashcard, type FlashcardSet, type QuizQuestion, type Quiz, type StudyGuide } from "@/lib/studygen";

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { getUid } from "@/lib/materials";
-import { createModel, modelName } from "@/lib/ollama";
+import { createModel, modelName } from "@/lib/llm";
 import { buildContext } from "@/lib/agents";
 import { GUIDE_EDIT_TEMPLATE, parseEditedGuide } from "@/lib/studygen";
 
@@ -22,6 +22,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ content: parseEditedGuide(String(out.content), content), model: modelName("guide") });
   } catch (e) {
     console.error("Guide edit failed:", e);
-    return NextResponse.json({ error: "The local model couldn't edit the guide. Is Ollama running?" }, { status: 502 });
+    return NextResponse.json({ error: "The AI model couldn't edit the guide. Please try again." }, { status: 502 });
   }
 }

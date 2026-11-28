@@ -28,6 +28,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ quiz });
   } catch (e) {
     console.error("Quiz agent error:", e);
-    return NextResponse.json({ error: "Couldn't generate a quiz. Is Ollama running?" }, { status: 502 });
+    return NextResponse.json({ error: "Couldn't generate a quiz. Please try again." }, { status: 502 });
   }
 }

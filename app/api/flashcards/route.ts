@@ -27,6 +27,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ set });
   } catch (e) {
     console.error("Flashcard agent error:", e);
-    return NextResponse.json({ error: "Couldn't generate flashcards. Is Ollama running?" }, { status: 502 });
+    return NextResponse.json({ error: "Couldn't generate flashcards. Please try again." }, { status: 502 });
   }
 }

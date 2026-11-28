@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { modelName } from "@/lib/ollama";
+import { modelName } from "@/lib/llm";
 import { freshnessFor } from "@/lib/freshness";
 import { getUid } from "@/lib/materials";
 import { searchWeb as runWebSearch, webContext } from "@/lib/websearch";
@@ -226,7 +226,7 @@ export async function POST(req: NextRequest) {
       } catch (e) {
         console.error("Tutor error:", e);
         try {
-          send({ type: "error", error: "The tutor model is unavailable. Is Ollama running (and is the vision model pulled, if you sent an image)?" });
+          send({ type: "error", error: "The tutor model is unavailable. Please try again in a moment." });
           controller.close();
         } catch {}
       }

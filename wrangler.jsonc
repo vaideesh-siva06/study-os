@@ -9,10 +9,9 @@
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "studyos" }],
 
-  // Secrets (npx wrangler secret put <NAME>): JWT_SECRET, GEMINI_API_KEY, SUPABASE_SECRET_KEY, LANGSEARCH_API_KEY
+  // Secrets (npx wrangler secret put <NAME>): JWT_SECRET, GEMINI_API_KEY (chat + embeddings; production is Gemini-only, no Ollama), SUPABASE_SECRET_KEY, LANGSEARCH_API_KEY
   "vars": {
     "ALLOWED_ORIGINS": "https://study-os.vaideesh4.workers.dev/",
-    "OLLAMA_BASE_URL": "",
     "SUPABASE_URL": "https://hhvhshcpczjxxqxfcfpc.supabase.co",
     "SUPABASE_BUCKET": "development",
     "JWT_SECRET": "6c34db4e0b3da6b54a41ea5537eeb2b18ce002ee0058d575ea8ce494c7535113",

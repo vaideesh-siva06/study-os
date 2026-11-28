@@ -44,6 +44,10 @@ export function supabaseAdmin(): SupabaseClient {
   return admin;
 }
 
+/** Adds the bucket name and project host (never the key) to Supabase's terse "Bucket not found" so a wrong SUPABASE_BUCKET / SUPABASE_URL is obvious. */
+const describe = (c: NonNullable<typeof supabaseConfig>, message: string) =>
+  /bucket not found/i.test(message) ? `${message}. No bucket named "${c.bucket}" exists in ${new URL(c.url).host}: create it in Supabase > Storage, or fix SUPABASE_BUCKET / SUPABASE_URL.` : message;
+
 function supabaseStore(c: NonNullable<typeof supabaseConfig>): Store {
   const bucket = supabaseAdmin().storage.from(c.bucket);
   return {
@@ -51,17 +55,17 @@ function supabaseStore(c: NonNullable<typeof supabaseConfig>): Store {
       const { data, error } = await bucket.download(safeKey(key));
       if (error) {
         if (/object not found/i.test(error.message)) return null; // a missing file; anything else (bad key, missing bucket, network) is a real error
-        throw new Error(`Supabase Storage download failed: ${error.message}`);
+        throw new Error(`Supabase Storage download failed: ${describe(c, error.message)}`);
       }
       return Buffer.from(await data.arrayBuffer());
     },
     async put(key, data, contentType) {
       const { error } = await bucket.upload(safeKey(key), typeof data === "string" ? Buffer.from(data) : data, { contentType: contentType || "application/octet-stream", upsert: true });
-      if (error) throw new Error(`Supabase Storage upload failed: ${error.message}`);
+      if (error) throw new Error(`Supabase Storage upload failed: ${describe(c, error.message)}`);
     },
     async del(key) {
       const { error } = await bucket.remove([safeKey(key)]);
-      if (error) throw new Error(`Supabase Storage delete failed: ${error.message}`);
+      if (error) throw new Error(`Supabase Storage delete failed: ${describe(c, error.message)}`);
     },
   };
 }

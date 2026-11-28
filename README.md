@@ -121,7 +121,9 @@ Gemini, storage and server settings:
 | `ALLOWED_ORIGINS` | comma-separated origins allowed by API CORS | same-origin only |
 | `LANGSEARCH_API_KEY` | web search (skipped if unset) | none |
 
-Ollama (fallback path):
+Server-side LLM provider (`lib/llm.ts`): production builds use Gemini through the Gemini API (`GEMINI_API_KEY`); `npm run dev` uses Ollama. In dev, `LLM_PROVIDER=gemini` switches to Gemini; production ignores `LLM_PROVIDER` and always uses Gemini; `GEMINI_MODEL` and `GEMINI_ROUTER_MODEL` pick the Gemini models.
+
+Ollama (local dev / `LLM_PROVIDER=ollama`):
 
 | Variable | Purpose | Default |
 | --- | --- | --- |

@@ -1,4 +1,5 @@
 import { OllamaEmbeddings } from "@langchain/ollama";
+import { llmProvider } from "@/lib/llm";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { extractText, getDocumentProxy } from "unpdf";
 import type { Material } from "@/lib/materials";
@@ -60,8 +61,8 @@ const ollamaProvider = (): Provider => {
   return { id: "ollama", tag: `ollama:${process.env.OLLAMA_EMBED_MODEL || "embeddinggemma"}`, minScore: 0.3, embedDocuments: (t) => e.embedDocuments(t), embedQuery: (t) => e.embedQuery(t) };
 };
 
-/** Providers in order of preference: Gemini when an API key is set, then Ollama. */
-const providers = (): Provider[] => [...(process.env.GEMINI_API_KEY ? [geminiProvider()] : []), ollamaProvider()];
+/** Providers in order of preference: Gemini when an API key is set, then Ollama (only when LLM_PROVIDER is ollama, i.e. local dev). */
+const providers = (): Provider[] => [...(process.env.GEMINI_API_KEY ? [geminiProvider()] : []), ...(llmProvider() === "ollama" ? [ollamaProvider()] : [])];
 
 const splitter = new RecursiveCharacterTextSplitter({ chunkSize: 1000, chunkOverlap: 150 });
 

@@ -22,6 +22,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ guide });
   } catch (e) {
     console.error("Guide agent error:", e);
-    return NextResponse.json({ error: "Couldn't generate a study guide. Is Ollama running?" }, { status: 502 });
+    return NextResponse.json({ error: "Couldn't generate a study guide. Please try again." }, { status: 502 });
   }
 }

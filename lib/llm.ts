@@ -1,4 +1,23 @@
 import { ChatOllama } from "@langchain/ollama";
+import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+
+/**
+ * Which LLM backs the server-side agents (/api/tutor, /api/flashcards, /api/quizzes, /api/guides):
+ *   "gemini"  Google Gemini through the Gemini API (GEMINI_API_KEY). ALWAYS used in production builds (NODE_ENV=production):
+ *             LLM_PROVIDER is ignored there, so a deployed app never contacts Ollama.
+ *   "ollama"  local Ollama models. The default for `npm run dev`; set LLM_PROVIDER=gemini in dev to use Gemini instead.
+ *   GEMINI_MODEL          model for every role (defaults to NEXT_PUBLIC_GEMINI_MODEL, then gemini-4-hydrogen)
+ *   GEMINI_ROUTER_MODEL   orchestrator + subject classifier (defaults to GEMINI_MODEL)
+ */
+export const llmProvider = (): "gemini" | "ollama" => {
+  if (process.env.NODE_ENV === "production") return "gemini"; // production never uses Ollama, whatever LLM_PROVIDER says
+  return process.env.LLM_PROVIDER === "gemini" ? "gemini" : "ollama";
+};
+
+const geminiModelName = (role: string) => {
+  const base = process.env.GEMINI_MODEL || process.env.NEXT_PUBLIC_GEMINI_MODEL || "gemini-4-hydrogen";
+  return role === "router" ? process.env.GEMINI_ROUTER_MODEL || base : base;
+};
 
 /**
  * Local Ollama chat models via LangChain, one per agent role. Configure in .env:
@@ -23,6 +42,7 @@ export type AgentRole = "general" | "router" | "flashcards" | "quiz" | "guide" |
 export const REASONING_ROLES: AgentRole[] = ["math", "science"];
 
 export function modelName(role: AgentRole): string {
+  if (llmProvider() === "gemini") return geminiModelName(role);
   const base = process.env.OLLAMA_MODEL || "gemma4:12b";
   const model =
     role === "router" ? process.env.OLLAMA_ROUTER_MODEL || "llama3.1:8b"
@@ -42,6 +62,12 @@ export function modelName(role: AgentRole): string {
 
 export function createModel(role: AgentRole, temperature = 0.4, opts: { maxTokens?: number; numCtx?: number; think?: boolean } = {}) {
   const model = modelName(role);
+  if (llmProvider() === "gemini") {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error("GEMINI_API_KEY is not set (npx wrangler secret put GEMINI_API_KEY).");
+    console.log(`[model] role=${role} model=${model} (Gemini)`);
+    return new ChatGoogleGenerativeAI({ apiKey, model, temperature, ...(opts.maxTokens ? { maxOutputTokens: opts.maxTokens } : {}) });
+  }
   // numCtx: Ollama's default context window is small; the agents pass several document excerpts plus
 // instructions, and anything over the window is silently cut off (which drops the instructions first).
   // Thinking models reason before answering (slow to the first word). The router and the structured-output agents
